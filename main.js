@@ -56,7 +56,6 @@ orthoCamera.position.copy(START_CAM_POS);
 orthoCamera.zoom = 1.0;
 orthoCamera.updateProjectionMatrix();
 
-// Стартуем в объёмной 3D-перспективе (3/4), а 2D-ортография включается по кнопке
 let isOrthoMode = false;
 let activeCamera = perspCamera;
 
@@ -160,7 +159,8 @@ function updateClippingPlane() {
   }
   const axis = document.getElementById('slice-axis').value;
   const pct = (parseFloat(document.getElementById('slice-pos-range').value) ?? 100) / 100;
-  const offset = pct * 125;
+  const stretchFactor = Math.max(1.0, parseFloat(document.getElementById('stretch-range')?.value) || 1.0);
+  const offset = pct * 125 * stretchFactor;
 
   if (axis === 'axis') {
     const diagAlign = document.getElementById('diag-align').checked;
@@ -370,16 +370,48 @@ pulseInstanced.count = 0;
 rootSpinGroup.add(pulseInstanced);
 
 // =========================================================================
-// 4. СБОРКА ЭЛЕМЕНТОВ ПО ТОЧНОЙ ФОРМУЛЕ РЫБНИКОВА / ДОБУЛАНСА
+// 4. СБОРКА ЭЛЕМЕНТОВ И СЖАТИЕ ПРУЖИНЫ ВДОЛЬ ОСИ ИН-ЯН (ОСЬ Z DESMOS)
 // =========================================================================
 let currentElementKey = '0;1';
 let activeWorldInstances = [];
 const tmpRollRot = new THREE.Matrix4();
 const tmpFinalMat = new THREE.Matrix4();
 const tmpNodeMat = new THREE.Matrix4();
+const tmpSpringMat = new THREE.Matrix4();
 const tmpQuat = new THREE.Quaternion();
 const Z_UNIT = new THREE.Vector3(0, 0, 1);
 const X_UNIT = new THREE.Vector3(1, 0, 0);
+
+// Извлекаем точный образ исходной оси Z Desmos (оси витков / Ин-Ян)
+// из 3-го столбца матрицы базовой оболочки 1.0 после её поворота на 45°.
+function getLocalSpringAxis(elData) {
+  const baseNode = elData?.nodes?.find(n => n.bucket === '1' && n.signFlag > 0) || elData?.nodes?.[0];
+  if (baseNode) {
+    const colZ = new THREE.Vector3().setFromMatrixColumn(baseNode.matrix, 2);
+    if (colZ.lengthSq() > 1e-8) return colZ.normalize();
+  }
+  return new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2).normalize();
+}
+
+// Матрица сжатия / растяжения вдоль оси u: M = I + (s - 1) * u * u^T
+// Сохраняет круглые пропорции символа Ин-Ян 1:1 и сжимает только шаг витков.
+function buildSpringCompressionMatrix(s, elData, targetMat) {
+  const u = getLocalSpringAxis(elData);
+  const k = s - 1.0;
+  const m00 = 1.0 + k * u.x * u.x;
+  const m01 = k * u.x * u.y;
+  const m02 = k * u.x * u.z;
+  const m11 = 1.0 + k * u.y * u.y;
+  const m12 = k * u.y * u.z;
+  const m22 = 1.0 + k * u.z * u.z;
+  targetMat.set(
+    m00, m01, m02, 0,
+    m01, m11, m12, 0,
+    m02, m12, m22, 0,
+    0,   0,   0,   1.0
+  );
+  return targetMat;
+}
 
 function rebuildNodesForCurrentElement(elData) {
   const parityMode = document.getElementById('fractal-parity-mode')?.value || 'tier';
@@ -430,6 +462,7 @@ function updateInstances(breatheDelta = 0.0) {
   const axisSpanDeg = parseFloat(document.getElementById('axis-angle-range').value) || 360;
   const sphereCount = parseInt(document.getElementById('sphere-count-range').value, 10) || 1;
   const baseRollDeg = parseFloat(document.getElementById('roll-range').value) || 0;
+  const stretchFactor = Math.max(0.05, parseFloat(document.getElementById('stretch-range')?.value) || 1.0);
 
   const activeAxes = getUniformSphereAxes(sphereCount);
   rebuildSphereAxesHelper(activeAxes);
@@ -495,6 +528,11 @@ function updateInstances(breatheDelta = 0.0) {
     }
   }
 
+  const hasSpringStretch = Math.abs(stretchFactor - 1.0) > 1e-5;
+  if (hasSpringStretch) {
+    buildSpringCompressionMatrix(stretchFactor, elData, tmpSpringMat);
+  }
+
   for (let oIdx = 0; oIdx < combinedOrientations.length; oIdx++) {
     const orientMat = combinedOrientations[oIdx];
 
@@ -519,6 +557,11 @@ function updateInstances(breatheDelta = 0.0) {
         e[4] *= spanRatio; e[5] *= spanRatio; e[6] *= spanRatio;
         e[8] *= spanRatio; e[9] *= spanRatio; e[10] *= spanRatio;
         e[12] = newCenter * S2;
+      }
+
+      // Сжатие / растяжение пружины строго вдоль оси Z Desmos (оси Ин-Ян)
+      if (hasSpringStretch) {
+        tmpNodeMat.premultiply(tmpSpringMat);
       }
 
       tmpFinalMat.multiplyMatrices(orientMat, tmpNodeMat);
@@ -909,6 +952,25 @@ bindSlider('axis-count-range', 'axis-count-num', () => updateInstances(0.0));
 bindSlider('axis-angle-range', 'axis-angle-num', () => updateInstances(0.0));
 bindSlider('sphere-count-range', 'sphere-count-num', () => updateInstances(0.0));
 
+bindSlider('stretch-range', 'stretch-num', () => {
+  updateInstances(0.0);
+  updateClippingPlane();
+});
+document.getElementById('btnStretchSquare').addEventListener('click', () => {
+  document.getElementById('stretch-range').value = '0.78';
+  document.getElementById('stretch-num').value = '0.78';
+  updateInstances(0.0);
+  updateClippingPlane();
+  showToast('Сжатие пружины по оси Ин-Ян: 7/9 (0.78)');
+});
+document.getElementById('btnStretchReset').addEventListener('click', () => {
+  document.getElementById('stretch-range').value = '1.00';
+  document.getElementById('stretch-num').value = '1.00';
+  updateInstances(0.0);
+  updateClippingPlane();
+  showToast('Пропорции оси Ин-Ян возвращены к 1.00');
+});
+
 document.querySelectorAll('.sphere-preset-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const val = parseInt(btn.dataset.scount, 10) || 1;
@@ -977,6 +1039,24 @@ document.getElementById('view-2d-btn').addEventListener('click', () => {
   controls.update();
   updateInstances(0.0);
   showToast('2D-вид Рыбникова: ортография, задняя часть скрыта за передней');
+});
+
+document.getElementById('view-yinyang-btn').addEventListener('click', () => {
+  document.getElementById('diag-align').checked = true;
+  document.getElementById('rot-x-range').value = 0; document.getElementById('rot-x-num').value = 0;
+  document.getElementById('rot-y-range').value = 0; document.getElementById('rot-y-num').value = 0;
+  document.getElementById('roll-range').value = 0;  document.getElementById('roll-num').value = 0;
+  rootSpinGroup.rotation.set(0, 0, 0);
+  updateInstances(0.0);
+  const elData = ELEMENTS_DB[currentElementKey];
+  const u = getLocalSpringAxis(elData);
+  const dist = 350;
+  activeCamera.position.set(u.x * dist, u.y * dist, u.z * dist);
+  if (isOrthoMode) { orthoCamera.zoom = 1.0; orthoCamera.updateProjectionMatrix(); }
+  controls.target.set(0, 0, 0);
+  controls.update();
+  showToast('Вид с торца (ось Ин-Ян): здесь Сфираль сжимается как пружина');
+  requestRender();
 });
 
 document.getElementById('view-side-btn').addEventListener('click', () => {
