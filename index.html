@@ -79,6 +79,7 @@
     <div class="badge">
       <button class="btn btn-sm" id="btnOrthoToggle" title="Переключить проекцию: Перспектива (3D объём) / Ортография (2D без перспективы)">🎥 Перспектива</button>
       <button class="btn btn-sm" id="view-2d-btn" title="Точный 2D-ракурс Рыбникова (ортография, вид спереди по XY)">📐 2D-вид</button>
+      <button class="btn btn-sm" id="view-yinyang-btn" style="border-color:#38bdf8;color:#bae6fd;" title="Вид с торца Сфирали вдоль оси Ин-Ян (ось сжатия пружины)">☯ Торец (Ин-Ян)</button>
       <button class="btn btn-sm" id="view-side-btn">Сбоку</button>
       <button class="btn btn-sm" id="view-core-btn" style="border-color:#fbbf24;color:#fde68a;" title="Крупный план ядра (пивот остаётся в центре 0,0,0)">🔍 Ядро</button>
       <button class="btn btn-sm" id="btnCenterPivot" title="Вернуть центр вращения (пивот) строго в (0,0,0)">🎯 Центр</button>
@@ -181,6 +182,14 @@
                 <span>Показать перекрестия осей сферы</span>
               </label>
             </div>
+          </div>
+
+          <div class="row">
+            <span>Пружина (ось Ин-Ян)</span>
+            <input type="range" id="stretch-range" min="0.05" max="3.00" step="0.02" value="1.00" />
+            <input type="number" id="stretch-num" min="0.05" max="3.00" step="0.02" value="1.00" />
+            <button type="button" class="btn btn-sm" id="btnStretchSquare" title="Стандарт квадратного вида сбоку (7/9 = 0.78)">7/9</button>
+            <button type="button" class="btn btn-sm" id="btnStretchReset" title="Вернуть исходную пропорцию (1.00)">1:1</button>
           </div>
 
           <div class="row">
