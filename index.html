@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Сфиралиум — Таблица электроатомов Русов (255 ячеек Рыбникова + 3D WebGL)</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.164.1/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.164.1/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="viewport"></div>
+
+  <!-- ПРЕДУПРЕЖДЕНИЕ ПРИ ОТКРЫТИИ БЕЗ ЛОКАЛЬНОГО СЕРВЕРА (file://) -->
+  <div id="corsWarning" style="display:none;position:fixed;inset:0;z-index:999;background:rgba(5,8,17,0.96);color:#f1f5f9;align-items:center;justify-content:center;padding:24px;text-align:center;">
+    <div style="max-width:520px;background:#0f172a;border:1.5px solid #38bdf8;border-radius:14px;padding:20px;">
+      <h2 style="color:#fbbf24;font-size:17px;margin-bottom:10px;">Запуск модульной версии Сфиралиум</h2>
+      <p style="font-size:13.5px;line-height:1.5;color:#cbd5e1;margin-bottom:12px;">
+        Браузер блокирует ES-модули при открытии напрямую с диска (<code>file://</code>). Запустите файл <b>старт_сервера.bat</b> из этой же папки — он автоматически откроет проект по адресу <code>http://localhost:8080</code>.
+      </p>
+    </div>
+  </div>
+  <script>
+    if (window.location.protocol === 'file:') {
+      document.getElementById('corsWarning').style.display = 'flex';
+    }
+  </script>
+
+  <!-- СЛОЙ НАЛОЖЕНИЯ 2D-СХЕМЫ ЭЛЕМЕНТА ПОВЕРХ 3D -->
+  <div id="overlay-2d-layer" class="hidden">
+    <img id="overlay-2d-img" alt="2D эталон элемента" />
+    <div id="overlay-2d-svg"></div>
+  </div>
+
+  <audio id="audioPlayer" crossorigin="anonymous"></audio>
+  <div id="toastBanner"></div>
+
+  <!-- ПЛАВАЮЩАЯ ПЛАШКА ЗАПИСИ ВИДЕО -->
+  <div id="recFloating">
+    <span class="rec-dot"></span>
+    <span id="recTimer" class="mono" style="font-weight:700;color:#fecaca;">00:00</span>
+    <button id="btnStopRecFloat" class="btn btn-sm rec" type="button">⏹ Стоп и сохранить</button>
+  </div>
+
+  <!-- ПЛАВАЮЩАЯ ПЛАШКА АВТО-РЕЖИССЁРА (10 МИН) -->
+  <div id="directorBanner" class="hidden">
+    <div class="dir-top">
+      <span id="dirPhaseTitle" style="color:#fde68a;font-weight:700;">🎬 Авто-показ</span>
+      <span id="dirTimeBadge" class="mono" style="color:#6ee7b7;">00:00 / 10:00</span>
+      <button id="btnStopDirector" class="btn btn-sm rec" type="button">⏹ Стоп</button>
+    </div>
+    <div class="dir-track"><div id="dirProgressFill"></div></div>
+    <div id="dirSubText" class="hint-sub" style="color:#e2e8f0;">Подготовка сцены...</div>
+  </div>
+
+  <!-- ВЕРХНИЙ HUD -->
+  <div id="hud-top">
+    <div class="badge">
+      <button class="btn gold" id="open-table-btn">📊 Таблица (255)</button>
+      <button class="btn btn-sm" id="prev-el-btn">◀</button>
+      <button class="btn btn-sm" id="next-el-btn">▶</button>
+      <span id="current-el-badge" style="color:#fde68a;">Всерод (ВСЕРОД) • РУС-1</span>
+      <button class="btn btn-sm purple" id="btnRandomize" title="Случайная сфера (не трогает копии вокруг своей оси)">🎲</button>
+      <button class="btn btn-sm" id="btnDirectorToggle" style="border-color:#34d399;color:#a7f3d0;" title="Авто-сценарий на 10 мин: 2D -> сфера -> разрез -> ядро">🎬 Авто-показ</button>
+      <button class="btn btn-sm" id="btnOpenScript" style="border-color:#fbbf24;color:#fde68a;" title="Сгенерировать текст для озвучки в NotebookLM на 10 минут">📝 Текст NotebookLM</button>
+      <button class="btn btn-sm hide-mobile" id="open-guide-btn" style="border-color:#38bdf8;color:#bae6fd;">📚 Библиотека</button>
+      <label class="btn btn-sm emerald hide-mobile">
+        <span>🎵 Трек</span>
+        <input id="topAudioFile" type="file" accept="audio/*" class="hidden-file" />
+      </label>
+      <button class="btn btn-sm rec hide-mobile" id="btnTopRecord">🔴 Клип</button>
+    </div>
+    <div class="badge">
+      <button class="btn btn-sm" id="btnOrthoToggle" title="Переключить проекцию: Перспектива (3D объём) / Ортография (2D без перспективы)">🎥 Перспектива</button>
+      <button class="btn btn-sm" id="view-2d-btn" title="Точный 2D-ракурс Рыбникова (ортография, вид спереди по XY)">📐 2D-вид</button>
+      <button class="btn btn-sm" id="view-side-btn">Сбоку</button>
+      <button class="btn btn-sm" id="view-core-btn" style="border-color:#fbbf24;color:#fde68a;" title="Крупный план ядра (пивот остаётся в центре 0,0,0)">🔍 Ядро</button>
+      <button class="btn btn-sm" id="btnCenterPivot" title="Вернуть центр вращения (пивот) строго в (0,0,0)">🎯 Центр</button>
+      <button class="btn btn-sm" id="quick-axis-slice-btn" style="border-color:#f43f5e;color:#fda4af;" title="Разрезать строго вдоль оси Сфирали пополам">✂ По оси</button>
+      <span id="status-text" style="color:#a7f3d0;">Загрузка...</span>
+      <span id="statPythCode" class="mono hide-mobile" style="color:#fcd34d;">Пифагор: [—] 1:1</span>
+    </div>
+  </div>
+
+  <button class="btn" id="toggle-panel">⚙ Панель</button>
+
+  <!-- ПРАВАЯ ПАНЕЛЬ -->
+  <div id="controls">
+    <div class="tabs-nav">
+      <button class="tab-btn active" data-tab="atom">⚛ Атом / 2D</button>
+      <button class="tab-btn" data-tab="dyn">⚡ Динамика</button>
+      <button class="tab-btn" data-tab="music">🎵 Пифагор 3×3</button>
+      <button class="tab-btn" data-tab="slice">✂ Срез / GPU</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- ВКЛАДКА 1: АТОМ, 2D-СХЕМА И РАСКРУТКА ПО СФЕРЕ -->
+      <div id="tab-atom" class="tab-pane active">
+        <div class="card">
+          <div class="section-title">
+            <span>1. Паспорт электроатома (база 255 ячеек)</span>
+            <button class="btn btn-sm purple" id="btnRandomizePanel" title="Меняет только сферу и углы">🎲 Сфера</button>
+          </div>
+          <div class="info-box" id="element-desc">Загрузка описания...</div>
+
+          <div class="row" id="vserod-mode-row">
+            <span>Сборка Всерода (0/0)</span>
+            <select id="vserod-mode-select">
+              <option value="fractal" selected>Полный фрактал (6 уровней вложения)</option>
+              <option value="single">Одиночная оболочка (1.0)</option>
+            </select>
+          </div>
+
+          <!-- КАРТОЧКА 2D-СХЕМЫ ЭЛЕМЕНТА -->
+          <div class="ref2d-box">
+            <div class="ref2d-preview" id="ref2d-preview-box">
+              <img id="ref2d-img" alt="2D схема элемента" style="display:none;" />
+              <div id="ref2d-svg"></div>
+            </div>
+            <div class="ref2d-controls">
+              <div id="ref2d-filename" class="mono" style="font-size:10.5px;color:#fde68a;">2D-схема Рыбникова (SVG)</div>
+              <div class="hint-sub">Сформировано по точной формуле <code>database_MgcX</code>.</div>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:3px;">
+                <input type="checkbox" id="overlay-2d-toggle" />
+                <span>Наложить 2D-схему поверх 3D</span>
+              </label>
+              <div class="row" style="margin-top:2px;">
+                <span style="font-size:11px;">Прозрачность 2D</span>
+                <input type="range" id="overlay-2d-alpha" min="0.1" max="0.9" step="0.05" value="0.38" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">2. Сборка: Своя ось → Равномерно по сфере</div>
+          <div class="stage-box">
+            <div class="stage-label">
+              <span>ЭТАП 1: Копии вокруг своей оси (не трогается 🎲)</span>
+              <span id="stage1-badge" class="mono">1 шт.</span>
+            </div>
+            <div class="row">
+              <span>Копий вокруг своей оси</span>
+              <input type="range" id="axis-count-range" min="1" max="24" step="1" value="1" />
+              <input type="number" id="axis-count-num" min="1" max="24" step="1" value="1" />
+            </div>
+            <div class="row">
+              <span>Сектор вокруг оси (°)</span>
+              <input type="range" id="axis-angle-range" min="0" max="360" step="1" value="360" />
+              <input type="number" id="axis-angle-num" min="0" max="360" step="1" value="360" />
+            </div>
+          </div>
+
+          <div class="stage-box">
+            <div class="stage-label">
+              <span>ЭТАП 2: Равномерно по вершинам сферы</span>
+              <span id="stage2-badge" class="mono">1 ось (2 полюса)</span>
+            </div>
+            <div class="row">
+              <span>Копий (осей) по сфере</span>
+              <input type="range" id="sphere-count-range" min="1" max="180" step="1" value="1" />
+              <input type="number" id="sphere-count-num" min="1" max="180" step="1" value="1" />
+            </div>
+            <div class="preset-row">
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="1">1</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="3">3 (XYZ)</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="6">6 (Икос.)</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="10">10 (Дод.)</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="21">21 (Geo1)</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="81">81 (Geo2)</button>
+            </div>
+            <div class="row">
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="show-grid-wire" />
+                <span>Показать перекрестия осей сферы</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="lock-pivot-center" checked />
+              <span>🎯 Фиксировать пивот строго в центре (0,0,0)</span>
+            </label>
+          </div>
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="diag-align" checked />
+              <span>Ориентировать диагональ в 2D-плоскость XY</span>
+            </label>
+          </div>
+          <div class="row">
+            <span>Наклон по X (°)</span>
+            <input type="range" id="rot-x-range" min="-180" max="180" step="1" value="0" />
+            <input type="number" id="rot-x-num" min="-180" max="180" step="1" value="0" />
+          </div>
+          <div class="row">
+            <span>Поворот по Y (°)</span>
+            <input type="range" id="rot-y-range" min="-180" max="180" step="1" value="0" />
+            <input type="number" id="rot-y-num" min="-180" max="180" step="1" value="0" />
+          </div>
+          <div class="row">
+            <span>Поворот по Z / торец (°)</span>
+            <input type="range" id="roll-range" min="0" max="360" step="1" value="0" />
+            <input type="number" id="roll-num" min="0" max="360" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">3. Формула Desmos: r₁(t) и чередование 180° Y</div>
+          <div class="row">
+            <span>Переворот 180° Y уровней</span>
+            <select id="fractal-parity-mode">
+              <option value="tier" selected>По уровням: 1(+) / 0.5(-) / 0.25(+) / 0.125(-)</option>
+              <option value="checker">Шахматный внутри каждого уровня</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>Уравнение S-перехода</span>
+            <select id="smooth-mode">
+              <option value="c2" selected>C² Desmos: (1-p)³(1+3p+(6-π²/8)p²)</option>
+              <option value="c1">C¹ гладкость (косинус / синус)</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>Профиль тела Сфирали</span>
+            <select id="body-shape">
+              <option value="tube" selected>Круглый жгут по реперу (T₁, U₁, U₂)</option>
+              <option value="ribbon">Лента Desmos S(u,v) с кручением α₁(u)</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>Толщина / ширина v</span>
+            <input type="range" id="thick-range" min="0.05" max="2.50" step="0.05" value="0.28" />
+            <input type="number" id="thick-num" min="0.05" max="2.50" step="0.05" value="0.28" />
+          </div>
+          <div class="row">
+            <span>Прозрачность внешней (1.0)</span>
+            <input type="range" id="outer-alpha-range" min="0.10" max="1.00" step="0.05" value="0.42" />
+            <input type="number" id="outer-alpha-num" min="0.10" max="1.00" step="0.05" value="0.42" />
+          </div>
+          <div class="row">
+            <span>Окраска витков</span>
+            <select id="color-mode">
+              <option value="tier" selected>По ярусам масштаба (1 .. 0.0039)</option>
+              <option value="sign">По знаку (+x₁ прямые / -x₁ поворот 180° Y)</option>
+              <option value="chiral">Левый виток ↔ S-петля ↔ Правый виток</option>
+            </select>
+          </div>
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="wire-edge-toggle" checked />
+              <span>Подсвечивать контур Сфиралей</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">
+            <span>4. Ярусы масштаба (вкл/выкл и цвет)</span>
+            <button class="btn btn-sm" id="scales-all-btn">Все</button>
+          </div>
+          <div id="scales-list"></div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 2: ДИНАМИКА И РЕЖИССЁР 10-МИН ВИДЕО -->
+      <div id="tab-dyn" class="tab-pane">
+        <div class="card" style="border-color:rgba(52,211,153,0.45);">
+          <div class="section-title" style="color:#6ee7b7;">
+            <span>🎬 Авто-режиссёр показа (10 минут)</span>
+            <span class="mono" style="font-size:10.5px;">2D → Сфера → Разрез → Ядро</span>
+          </div>
+          <div class="hint-sub">
+            Последовательно переключает выбранные элементы: 1) 2D-вид в ортографии → 2) плавная раскрутка по сфере → 3) продольный разрез наполовину → 4) крупный план ядра.
+          </div>
+          <div class="row">
+            <span>Программа элементов</span>
+            <select id="dir-program-select">
+              <option value="core13" selected>Базовый ряд (13 эталонов Desmos — 10 мин)</option>
+              <option value="period02">0–2 периоды (Всерод → Ломоносов — 10 мин)</option>
+              <option value="all">Все 255 ячеек таблицы (10 мин)</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>Макс. осей сферы при раскрутке</span>
+            <input type="number" id="dir-max-sphere" min="3" max="81" value="10" />
+          </div>
+          <div class="row">
+            <button type="button" class="btn emerald" id="btnStartDirectorPanel" style="flex:1;justify-content:center;">▶ Запустить 10-мин показ</button>
+            <button type="button" class="btn gold" id="btnScriptFromPanel">📝 Текст NotebookLM</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">
+            <span>Бегущие фазовые импульсы</span>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;color:#e2e8f0;">
+              <input type="checkbox" id="pulse-toggle" />
+              <span>Вкл</span>
+            </label>
+          </div>
+          <div class="row">
+            <span>Скорость потока</span>
+            <input type="range" id="pulse-speed-range" min="0.1" max="3.5" step="0.1" value="0.9" />
+            <input type="number" id="pulse-speed-num" min="0.1" max="3.5" step="0.1" value="0.9" />
+          </div>
+          <div class="row">
+            <span>Импульсов на Сфираль</span>
+            <input type="range" id="pulse-count-range" min="1" max="6" step="1" value="2" />
+            <input type="number" id="pulse-count-num" min="1" max="6" step="1" value="2" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Стоячая волна Хладни (гладкий репер U₁, U₂)</div>
+          <div class="row">
+            <span>Амплитуда гармоники (M)</span>
+            <input type="range" id="wave-m-range" min="0" max="2.5" step="0.05" value="0" />
+            <input type="number" id="wave-m-num" min="0" max="2.5" step="0.05" value="0" />
+          </div>
+          <div class="row">
+            <span>Мода n / Мода m</span>
+            <input type="number" id="wave-n-num" min="1" max="15" value="7" style="width:52px;" />
+            <input type="number" id="wave-mmode-num" min="1" max="15" value="9" style="width:52px;" />
+          </div>
+          <div class="row">
+            <span>Скорость волны</span>
+            <input type="range" id="wave-speed-range" min="0.1" max="3.0" step="0.1" value="0.8" />
+            <input type="number" id="wave-speed-num" min="0.1" max="3.0" step="0.1" value="0.8" />
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Дыхание со склеенными узлами и вращение</div>
+          <div class="row">
+            <span>Дыхание (края склеены)</span>
+            <input type="range" id="breathe-range" min="0" max="0.6" step="0.02" value="0" />
+            <input type="number" id="breathe-num" min="0" max="0.6" step="0.02" value="0" />
+          </div>
+          <div class="row">
+            <span>Авто-вращение по Y</span>
+            <input type="range" id="spin-speed-range" min="0" max="2.0" step="0.05" value="0" />
+            <input type="number" id="spin-speed-num" min="0" max="2.0" step="0.05" value="0" />
+          </div>
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input type="checkbox" id="autorotate-toggle" />
+              <span>Авто-облёт камерой</span>
+            </label>
+            <button class="btn btn-sm" id="reset-cam-btn">3/4 Обзор</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 3: МУЗЫКА И МАТРИЦА ПИФАГОРА 3x3 -->
+      <div id="tab-music" class="tab-pane">
+        <div class="card music-card">
+          <div class="section-title" style="color:#6ee7b7;">
+            <span>Аудио-плеер (реакция Сфирали)</span>
+            <span id="audioTimeLabel" class="mono">00:00 / 00:00</span>
+          </div>
+          <div class="row">
+            <label class="btn emerald" style="flex:1;justify-content:center;">
+              <span>📂 Загрузить MP3/WAV</span>
+              <input id="drawerAudioFile" type="file" accept="audio/*" class="hidden-file" />
+            </label>
+            <button type="button" id="btnAudioPlayPause" class="btn">▶ / ⏸</button>
+          </div>
+          <div id="trackNameBox" class="mono" style="font-size:11px;color:#a7f3d0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            Трек не выбран
+          </div>
+          <input id="audioSeekSlider" type="range" min="0" max="100" step="0.1" value="0" />
+
+          <div class="meter-grid">
+            <div class="meter-col"><div class="meter-track"><div id="meterSub" class="meter-fill" style="background:#f59e0b;"></div></div><span class="meter-label">СУБ</span></div>
+            <div class="meter-col"><div class="meter-track"><div id="meterBass" class="meter-fill" style="background:#10b981;"></div></div><span class="meter-label">БАС</span></div>
+            <div class="meter-col"><div class="meter-track"><div id="meterVocal" class="meter-fill" style="background:#38bdf8;"></div></div><span class="meter-label">ВОКАЛ</span></div>
+            <div class="meter-col"><div class="meter-track"><div id="meterHigh" class="meter-fill" style="background:#c084fc;"></div></div><span class="meter-label">ВЕРХ</span></div>
+          </div>
+
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+              <input id="chkMusicReact" type="checkbox" checked />
+              <span>Авто-реакция на музыку</span>
+            </label>
+            <select id="tune-hz">
+              <option value="432" selected>Строй 432 Гц</option>
+              <option value="440">Строй 440 Гц</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card pyth-card">
+          <div class="section-title" style="color:#fcd34d;">Матрица Пифагора 3×3 (Снисаренко)</div>
+          <div class="pyth-grid">
+            <button type="button" class="pyth-cell" data-cell="1" id="pcell-1"><div class="pyth-num"><span>1</span><span class="pyth-ratio mono">1:1</span></div><div class="pyth-desc">Импульс</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-1"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="4" id="pcell-4"><div class="pyth-num"><span>4</span><span class="pyth-ratio mono">4:3</span></div><div class="pyth-desc">Сдвиг ярусов</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-4"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="7" id="pcell-7"><div class="pyth-num"><span>7</span><span class="pyth-ratio mono">16:9</span></div><div class="pyth-desc">Волна Хладни</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-7"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="2" id="pcell-2"><div class="pyth-num"><span>2</span><span class="pyth-ratio mono">9:8</span></div><div class="pyth-desc">Дыхание</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-2"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="5" id="pcell-5"><div class="pyth-num"><span>5</span><span class="pyth-ratio mono">S=0</span></div><div class="pyth-desc">S-переход</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-5"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="8" id="pcell-8"><div class="pyth-num"><span>8</span><span class="pyth-ratio mono">4:3</span></div><div class="pyth-desc">Поворот Y</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-8"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="3" id="pcell-3"><div class="pyth-num"><span>3</span><span class="pyth-ratio mono">2:1</span></div><div class="pyth-desc">Вложенность</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-3"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="6" id="pcell-6"><div class="pyth-num"><span>6</span><span class="pyth-ratio mono">27:16</span></div><div class="pyth-desc">Гармоника</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-6"></div></div></button>
+            <button type="button" class="pyth-cell" data-cell="9" id="pcell-9"><div class="pyth-num"><span>9</span><span class="pyth-ratio mono">3:2</span></div><div class="pyth-desc">Гармония</div><div class="pyth-bar"><div class="pyth-bar-fill" id="pbar-9"></div></div></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title" style="color:#fda4af;">
+            <span>Запись видеоклипа со звуком</span>
+            <span id="resDimLabel" class="mono">Экран</span>
+          </div>
+          <div class="aspect-grid">
+            <button type="button" data-aspect="screen" class="aspect-btn active">Экран</button>
+            <button type="button" data-aspect="9:16" class="aspect-btn">9:16</button>
+            <button type="button" data-aspect="16:9" class="aspect-btn">16:9</button>
+            <button type="button" data-aspect="1:1" class="aspect-btn">1:1</button>
+          </div>
+          <button type="button" id="btnMusicRecord" class="btn rec" style="justify-content:center;padding:8px;">🔴 Записать видео под музыку</button>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 4: СЕЧЕНИЕ ПО ОСИ И ОХЛАЖДЕНИЕ ПК -->
+      <div id="tab-slice" class="tab-pane">
+        <div class="card">
+          <div class="section-title">
+            <span>Сечение модели (разрез)</span>
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;text-transform:none;color:#e2e8f0;">
+              <input type="checkbox" id="slice-enabled" checked />
+              <span>Вкл</span>
+            </label>
+          </div>
+          <div class="hint-sub">
+            «Вдоль оси Сфирали» режет модель строго по её продольной оси симметрии с учётом поворотов.
+          </div>
+          <div class="row">
+            <span>Плоскость среза</span>
+            <select id="slice-axis">
+              <option value="axis" selected>Вдоль оси Сфирали (продольный)</option>
+              <option value="z">Фронтальная (Z = 0)</option>
+              <option value="x">Профильная (X = 0)</option>
+              <option value="y">Горизонтальная (Y = 0)</option>
+              <option value="cam">По взгляду камеры</option>
+            </select>
+          </div>
+          <div class="row">
+            <span>Сдвиг среза (%)</span>
+            <input type="range" id="slice-pos-range" min="-100" max="100" value="100" />
+            <input type="number" id="slice-pos-num" min="-100" max="100" value="100" />
+          </div>
+          <div class="row">
+            <button class="btn btn-sm" id="btnSliceHalf" style="flex:1;justify-content:center;">✂ Пополам (0%)</button>
+            <button class="btn btn-sm" id="btnSliceFull" style="flex:1;justify-content:center;">👁 Целиком (100%)</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="section-title">Охлаждение GPU (On-Demand + Авто-LOD)</div>
+          <div class="row">
+            <span>Режим GPU</span>
+            <select id="perf-mode">
+              <option value="eco" selected>Холодный (0% в простое, Авто-LOD)</option>
+              <option value="normal">Плавный (60 FPS + Авто-LOD)</option>
+              <option value="ultra">Макс. детализация (600 сегм.)</option>
+              <option value="idle">Стоп-кадр (полная заморозка)</option>
+            </select>
+          </div>
+          <div class="row">
+            <span style="color:var(--muted);">Активная сетка:</span>
+            <span id="lod-stat-badge" class="mono" style="color:#34d399;font-weight:700;">—</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО 1: 2D ТАБЛИЦА ЭЛЕКТРОАТОМОВ РУСОВ (255 ЯЧЕЕК) -->
+  <div id="table-modal" class="modal-overlay hidden">
+    <div class="table-sheet">
+      <div class="sheet-header">
+        <div>
+          <h2>Руская православная элементарная система единства периодичности электроатомов Вселенной (Ю. С. Рыбников)</h2>
+          <div class="sub">Полная база 255 ячеек (РУС-1 .. РУС-255) • Периоды 2ⁿ: 1, 2, 4, 8, 16, 32, 64, 128</div>
+        </div>
+        <button class="btn rec" id="close-table-btn">✕ Закрыть (в 3D)</button>
+      </div>
+      <div class="sheet-legend">
+        <input type="text" id="tbl-search-input" placeholder="Поиск: имя, символ, РУС-№ (напр. 12 или C)..." style="padding:4px 8px;border-radius:6px;border:1px solid #94a3b8;background:#fff;color:#0f172a;min-width:220px;" />
+        <select id="tbl-period-select" style="padding:4px 8px;border-radius:6px;border:1px solid #94a3b8;background:#fff;color:#0f172a;">
+          <option value="all" selected>Все 8 периодов (0–7)</option>
+          <option value="0">0-й род: Всерод (1)</option>
+          <option value="1">1-й род: Первород (2)</option>
+          <option value="2">2-й род: Двурод (4)</option>
+          <option value="3">3-й род: Трирод (8)</option>
+          <option value="4">4-й род: Четырерод (16)</option>
+          <option value="5">5-й род: Пятирод (32)</option>
+          <option value="6">6-й род: Шестирод (64)</option>
+          <option value="7">7-й род: Семирод (128)</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-weight:700;">
+          <input type="checkbox" id="tbl-only-named" checked />
+          <span>Только именованные (РУС 1–159)</span>
+        </label>
+        <span id="tbl-count-badge" style="font-weight:700;color:#1e3a8a;"></span>
+        <span class="leg-item"><span class="leg-box fam-noble"></span>Инертный газ (0)</span>
+        <span class="leg-item"><span class="leg-box fam-alkali"></span>Газ</span>
+        <span class="leg-item"><span class="leg-box fam-nonmet"></span>Полупроводники</span>
+        <span class="leg-item"><span class="leg-box fam-trans"></span>Проводники / Магнитные</span>
+      </div>
+      <div class="sheet-scroll">
+        <table class="rybnikov-grid" id="rybnikov-table"></table>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО 2: БИБЛИОТЕКА РЫБНИКОВА И ИСТОЧНИКИ -->
+  <div id="guide-modal" class="modal-overlay hidden">
+    <div class="guide-sheet">
+      <div class="sheet-header">
+        <div>
+          <h2>📚 Библиотека Ю. С. Рыбникова и первоисточники таблицы</h2>
+          <div class="sub">Сверка периодической системы электроатомов Русов с таблицей Д. И. Менделеева 1906 г.</div>
+        </div>
+        <button class="btn rec" id="close-guide-btn">✕ Закрыть</button>
+      </div>
+      <div class="guide-scroll">
+        <div class="guide-block">
+          <h3>📜 1. Прижизненная таблица Д. И. Менделеева (1906 г.) и реконструкция Ю. С. Рыбникова</h3>
+          <ul>
+            <li><b>Нулевая группа и Нулевой ряд:</b> в VIII издании «Основ химии» Д. И. Менделеева (1906 г.) слева от I группы стояла Нулевая группа, а сверху — Нулевой ряд с элементами легче водорода: <b>Мировой Эфир («Ньютоний», x)</b> и <b>«Короний» (y)</b>.</li>
+            <li><b>Двоичный закон периодов ($2^N$):</b> Ю. С. Рыбников восстановил нулевой ряд и выстроил 8 родов атомов по степеням двойки: <b>Всерод ($2^0=1$), Первород ($2^1=2$), Двурод ($2^2=4$), Трирод ($2^3=8$), Четырерод ($2^4=16$), Пятирод ($2^5=32$), Шестирод ($2^6=64$), Семирод ($2^7=128$)</b> — всего 255 ячеек.</li>
+            <li><b>Нечётные линии проводимости:</b> при нечётном верхнем индексе $C$ крайние левый и правый узлы последнего уровня делятся пополам ($\text{scale} = 0.5$), формируя диполи Водорода (`1/2`), Суворова (`1/4`), Ломоносова (`3/4`), Фтора (`1/8`), Азота (`3/8`), Бора (`5/8`) и Лития (`7/8`).</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО 3: СЦЕНАРИЙ ДЛЯ NOTEBOOKLM НА 10 МИНУТ -->
+  <div id="script-modal" class="modal-overlay hidden">
+    <div class="guide-sheet">
+      <div class="sheet-header">
+        <div>
+          <h2>📝 Сценарий озвучки для NotebookLM (ровно 10 минут)</h2>
+          <div class="sub">Синхронизирован с режимом «🎬 Авто-показ»: 2D-проекция → Раскрутка по сфере → Разрез → Ядро</div>
+        </div>
+        <button class="btn rec" id="close-script-btn">✕ Закрыть</button>
+      </div>
+      <div class="sheet-legend" style="background:#0f172a;border-bottom:1px solid #334155;">
+        <button class="btn emerald" id="btnCopyScript">📋 Копировать весь текст в буфер</button>
+        <button class="btn gold" id="btnDownloadScript">💾 Скачать .txt для NotebookLM</button>
+        <button class="btn purple" id="btnRunScriptVideo">🎬 Запустить этот сценарий на экране</button>
+      </div>
+      <div class="guide-scroll">
+        <textarea id="notebooklm-script-text" readonly style="width:100%;height:56vh;background:#060a14;color:#e2e8f0;border:1px solid #38bdf8;border-radius:8px;padding:12px;font-family:'Segoe UI',sans-serif;font-size:13px;line-height:1.55;resize:none;"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
