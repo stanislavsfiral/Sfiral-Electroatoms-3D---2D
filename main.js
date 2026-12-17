@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
   S2,
+  MAX_SPHERE_AXES,
   evalDeformedSfiralPointAndVel,
   getUniformSphereAxes,
   buildExactDesmosGeometry
@@ -14,10 +15,9 @@ import {
   renderRybnikov2DTable
 } from './rybnikov_elements.js';
 import { AudioPythagorasEngine } from './audio_pythagoras.js';
-import { VideoDirector10Min } from './director.js';
 
 // =========================================================================
-// 1. УВЕДОМЛЕНИЯ И БАЗА 255 ЭЛЕМЕНТОВ РЫБНИКОВА
+// 1. УВЕДОМЛЕНИЯ, ЛИМИТЫ 256 И БАЗА 255 ЭЛЕМЕНТОВ РЫБНИКОВА
 // =========================================================================
 function showToast(msg) {
   const b = document.getElementById('toastBanner');
@@ -25,6 +25,159 @@ function showToast(msg) {
   b.style.display = 'block';
   clearTimeout(b._t);
   b._t = setTimeout(() => { b.style.display = 'none'; }, 3000);
+}
+
+const MAX_COPY_LIMIT = MAX_SPHERE_AXES; // 256
+const MAX_COMBINED_BUDGET = 256;
+let lastLimitToastAt = 0;
+
+function notifyLimitOnce(msg) {
+  const now = performance.now();
+  if (now - lastLimitToastAt > 1200) {
+    lastLimitToastAt = now;
+    showToast(msg);
+  }
+}
+
+function clampInt(val, min, max) {
+  const n = parseInt(val, 10);
+  if (Number.isNaN(n)) return min;
+  return Math.max(min, Math.min(max, n));
+}
+
+function syncCopyInputs(axisVal, sphereVal) {
+  const axR = document.getElementById('axis-count-range');
+  const axN = document.getElementById('axis-count-num');
+  const spR = document.getElementById('sphere-count-range');
+  const spN = document.getElementById('sphere-count-num');
+  if (axR) axR.value = axisVal;
+  if (axN) axN.value = axisVal;
+  if (spR) spR.value = sphereVal;
+  if (spN) spN.value = sphereVal;
+}
+
+function updateBudgetBadge(axisVal, sphereVal) {
+  const badge = document.getElementById('combo-budget-badge');
+  if (!badge) return;
+  const prod = axisVal * sphereVal;
+  const mode = document.getElementById('combo-limit-mode')?.value || 'budget256';
+  if (mode === 'exclusive') {
+    const who = axisVal > 1 ? 'ось' : (sphereVal > 1 ? 'сфера' : 'база');
+    badge.textContent = `${axisVal}×${sphereVal} = ${prod} / ${MAX_COPY_LIMIT} (${who})`;
+  } else {
+    badge.textContent = `${axisVal}×${sphereVal} = ${prod} / ${MAX_COMBINED_BUDGET}`;
+  }
+  badge.style.color = prod >= MAX_COMBINED_BUDGET ? '#fbbf24' : (prod > 128 ? '#38bdf8' : '#34d399');
+}
+
+function enforceCopyLimits(source, { rawAxis, rawSphere, silent = false } = {}) {
+  const axR = document.getElementById('axis-count-range');
+  const spR = document.getElementById('sphere-count-range');
+  const mode = document.getElementById('combo-limit-mode')?.value || 'budget256';
+
+  let axis = clampInt(rawAxis ?? axR?.value ?? 1, 1, MAX_COPY_LIMIT);
+  let sphere = clampInt(rawSphere ?? spR?.value ?? 1, 1, MAX_COPY_LIMIT);
+
+  if (mode === 'exclusive') {
+    if (source === 'axis' && axis > 1 && sphere > 1) {
+      sphere = 1;
+      if (!silent) notifyLimitOnce('Режим «Только одно»: копии по сфере сброшены до 1');
+    } else if (source === 'sphere' && sphere > 1 && axis > 1) {
+      axis = 1;
+      if (!silent) notifyLimitOnce('Режим «Только одно»: копии вокруг своей оси сброшены до 1');
+    }
+  } else if (axis * sphere > MAX_COMBINED_BUDGET) {
+    if (source === 'axis') {
+      sphere = Math.max(1, Math.floor(MAX_COMBINED_BUDGET / axis));
+      if (!silent) notifyLimitOnce(`Бюджет 256: сфера снижена до ${sphere} (${axis}×${sphere}=${axis * sphere})`);
+    } else {
+      axis = Math.max(1, Math.floor(MAX_COMBINED_BUDGET / sphere));
+      if (!silent) notifyLimitOnce(`Бюджет 256: ось снижена до ${axis} (${axis}×${sphere}=${axis * sphere})`);
+    }
+  }
+
+  syncCopyInputs(axis, sphere);
+  updateBudgetBadge(axis, sphere);
+  return { axis, sphere };
+}
+
+// =========================================================================
+// 1.1. СОСТОЯНИЕ ЖИВОГО МИКШЕРА (БАЗА ПОЛЬЗОВАТЕЛЯ ОТДЕЛЬНО ОТ МУЗЫКИ)
+// =========================================================================
+const manualBase = {
+  stretch: 1.00,
+  pulseSpeed: 0.9,
+  waveM: 0.0,
+  breathe: 0.0,
+  spinSpeed: 0.0
+};
+
+const activeUserDrag = {
+  stretch: false,
+  pulseSpeed: false,
+  waveM: false,
+  breathe: false,
+  spinSpeed: false
+};
+
+const lastMixerStr = {
+  stretch: '1.00',
+  pulseSpeed: '0.9',
+  waveM: '0.00',
+  breathe: '0.00',
+  spinSpeed: '0.00'
+};
+
+const lastMixerBar = {
+  stretch: 0,
+  pulseSpeed: 0,
+  waveM: 0,
+  breathe: 0,
+  spinSpeed: 0
+};
+
+const lastMixerLiveClass = {
+  stretch: '',
+  pulseSpeed: '',
+  waveM: '',
+  breathe: '',
+  spinSpeed: ''
+};
+
+let autoYawRad = 0;
+
+function setMixerVisual(key, rangeId, numId, barId, val, min, max, decimals, liveClass) {
+  const r = document.getElementById(rangeId);
+  const n = document.getElementById(numId);
+  const bar = document.getElementById(barId);
+  if (!r || !n) return;
+
+  const clamped = Math.max(min, Math.min(max, val));
+  const norm = max > min ? (clamped - min) / (max - min) : 0;
+
+  if (bar) {
+    const targetBar = liveClass ? Math.round(norm * 1000) / 1000 : 0;
+    if (lastMixerBar[key] !== targetBar) {
+      lastMixerBar[key] = targetBar;
+      bar.style.transform = `scaleX(${targetBar})`;
+    }
+  }
+
+  if (!activeUserDrag[key]) {
+    const str = clamped.toFixed(decimals);
+    if (lastMixerStr[key] !== str) {
+      lastMixerStr[key] = str;
+      r.value = str;
+      n.value = str;
+    }
+  }
+
+  const nextClass = liveClass || '';
+  if (lastMixerLiveClass[key] !== nextClass) {
+    r.classList.remove('mixer-live', 'mixer-live-emerald', 'mixer-live-amber');
+    if (nextClass) r.classList.add(nextClass);
+    lastMixerLiveClass[key] = nextClass;
+  }
 }
 
 const { CATALOG, DB: ELEMENTS_DB } = buildCatalogAndNodes();
@@ -70,7 +223,10 @@ const geoWireGroup = new THREE.Group();
 geoWireGroup.visible = false;
 rootSpinGroup.add(geoWireGroup);
 
+let lastSphereAxesRef = null;
 function rebuildSphereAxesHelper(axes) {
+  if (axes === lastSphereAxesRef) return;
+  lastSphereAxesRef = axes;
   while (geoWireGroup.children.length > 0) {
     const ch = geoWireGroup.children[0];
     ch.geometry.dispose();
@@ -150,7 +306,7 @@ function setOrthographicMode(enableOrtho, silent = false) {
   requestRender();
 }
 
-function updateClippingPlane() {
+function updateClippingPlane(stretchOverride = null) {
   if (!renderer) return;
   if (!document.getElementById('slice-enabled').checked) {
     renderer.clippingPlanes = [];
@@ -159,7 +315,11 @@ function updateClippingPlane() {
   }
   const axis = document.getElementById('slice-axis').value;
   const pct = (parseFloat(document.getElementById('slice-pos-range').value) ?? 100) / 100;
-  const stretchFactor = Math.max(1.0, parseFloat(document.getElementById('stretch-range')?.value) || 1.0);
+  const hasNumOverride = typeof stretchOverride === 'number' && Number.isFinite(stretchOverride);
+  const rawStretch = hasNumOverride
+    ? stretchOverride
+    : (Number.isFinite(manualBase.stretch) ? manualBase.stretch : 1.0);
+  const stretchFactor = Math.max(1.0, rawStretch);
   const offset = pct * 125 * stretchFactor;
 
   if (axis === 'axis') {
@@ -237,7 +397,7 @@ rimLight.position.set(0, -300, 220);
 scene.add(rimLight);
 
 // =========================================================================
-// 3. ГЕОМЕТРИЯ, МАТЕРИАЛЫ И АВТО-LOD (ВСЕ 7 ЯРУСОВ ВКЛЮЧАЯ 6-Й И 7-Й РОД)
+// 3. ГЕОМЕТРИЯ, GPU-ШЕЙДЕР ВОЛНЫ ХЛАДНИ И АВТО-LOD
 // =========================================================================
 const SCALE_CONFIG = {
   '1':       { label: 'Ярус 1.0 (+) прямой',      color: '#38bdf8', visible: true, baseRadius: 1.5 },
@@ -251,7 +411,11 @@ const SCALE_CONFIG = {
 
 const shaderUniforms = {
   uColorMode: { value: 0 },
-  uRimBoost: { value: 1.0 }
+  uRimBoost: { value: 1.0 },
+  uWaveM: { value: 0.0 },
+  uWaveN: { value: 7.0 },
+  uWaveMMode: { value: 9.0 },
+  uWavePhase: { value: 0.0 }
 };
 
 let currentLodSteps = 480;
@@ -260,8 +424,12 @@ let currentLodRadial = 8;
 function computeTargetLOD(totalInstances) {
   const perfMode = document.getElementById('perf-mode')?.value || 'eco';
   if (perfMode === 'ultra') return { steps: isMobile ? 420 : 600, radial: isMobile ? 8 : 10 };
-  if (totalInstances > 1500) return { steps: 160, radial: 5 };
-  if (totalInstances > 300) return { steps: 220, radial: 6 };
+  if (totalInstances > 40000) return { steps: 28, radial: 3 };
+  if (totalInstances > 20000) return { steps: 42, radial: 4 };
+  if (totalInstances > 10000) return { steps: 64, radial: 4 };
+  if (totalInstances > 4000)  return { steps: 100, radial: 4 };
+  if (totalInstances > 1500)  return { steps: 150, radial: 5 };
+  if (totalInstances > 300)   return { steps: 220, radial: 6 };
   return { steps: isMobile ? 360 : 480, radial: isMobile ? 7 : 8 };
 }
 
@@ -282,9 +450,36 @@ function createInstancedMaterial(hexColor, opacity, bodyShape) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uColorMode = shaderUniforms.uColorMode;
     shader.uniforms.uRimBoost = shaderUniforms.uRimBoost;
+    shader.uniforms.uWaveM = shaderUniforms.uWaveM;
+    shader.uniforms.uWaveN = shaderUniforms.uWaveN;
+    shader.uniforms.uWaveMMode = shaderUniforms.uWaveMMode;
+    shader.uniforms.uWavePhase = shaderUniforms.uWavePhase;
+
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>\nattribute float aSign;\nvarying float vCurveU;\nvarying float vSign;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>\nvCurveU = uv.x;\nvSign = aSign;`);
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aSign;
+        attribute vec3 aWaveDir;
+        uniform float uWaveM;
+        uniform float uWaveN;
+        uniform float uWaveMMode;
+        uniform float uWavePhase;
+        varying float vCurveU;
+        varying float vSign;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vCurveU = uv.x;
+        vSign = aSign;
+        if (uWaveM > 0.0001) {
+          float wArg = 3.141592653589793 * uv.x;
+          float pArg = 1.5707963267948966 * uWavePhase;
+          float standing = cos(uWaveN * wArg) * cos(uWaveMMode * pArg) - cos(uWaveMMode * wArg) * cos(uWaveN * pArg);
+          transformed += aWaveDir * (uWaveM * standing);
+        }`
+      );
 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\nuniform int uColorMode;\nuniform float uRimBoost;\nvarying float vCurveU;\nvarying float vSign;`)
@@ -313,22 +508,19 @@ function createInstancedMaterial(hexColor, opacity, bodyShape) {
   return mat;
 }
 
-const MAX_INSTANCES_PER_BUCKET = 25000;
+const MAX_INSTANCES_PER_BUCKET = isMobile ? 32768 : 65536;
 const instancedMeshes = {};
 const instancedMaterials = {};
 const signBuffers = {};
 
-function rebuildAllGeometries(phaseP = 0) {
+function rebuildAllGeometries() {
   const thickMult = parseFloat(document.getElementById('thick-range').value) || 0.28;
   const smoothMode = document.getElementById('smooth-mode').value;
   const bodyShape = document.getElementById('body-shape').value;
-  const waveM = parseFloat(document.getElementById('wave-m-range').value) || 0;
-  const waveN = parseInt(document.getElementById('wave-n-num').value, 10) || 7;
-  const waveMMode = parseInt(document.getElementById('wave-mmode-num').value, 10) || 9;
   const outerAlpha = parseFloat(document.getElementById('outer-alpha-range').value) || 0.42;
 
   const lodStatEl = document.getElementById('lod-stat-badge');
-  if (lodStatEl) lodStatEl.textContent = `${currentLodSteps}×${currentLodRadial} сегм.`;
+  if (lodStatEl) lodStatEl.textContent = `${currentLodSteps}×${currentLodRadial} сегм. (GPU)`;
 
   Object.entries(SCALE_CONFIG).forEach(([bucket, cfg]) => {
     if (instancedMeshes[bucket]) {
@@ -337,7 +529,7 @@ function rebuildAllGeometries(phaseP = 0) {
     }
     const geom = buildExactDesmosGeometry(
       smoothMode, bodyShape, cfg.baseRadius * thickMult,
-      waveM, waveN, waveMMode, phaseP, currentLodSteps, currentLodRadial
+      0, 0, 0, 0, currentLodSteps, currentLodRadial
     );
     const signs = new Float32Array(MAX_INSTANCES_PER_BUCKET).fill(1.0);
     const signAttr = new THREE.InstancedBufferAttribute(signs, 1);
@@ -370,7 +562,7 @@ pulseInstanced.count = 0;
 rootSpinGroup.add(pulseInstanced);
 
 // =========================================================================
-// 4. СБОРКА ЭЛЕМЕНТОВ И СЖАТИЕ ПРУЖИНЫ ВДОЛЬ ОСИ ИН-ЯН (ОСЬ Z DESMOS)
+// 4. СБОРКА ЭЛЕМЕНТОВ, НИЖНЯЯ КАРТОЧКА ПОДПИСИ И СЖАТИЕ ПРУЖИНЫ ИН-ЯН
 // =========================================================================
 let currentElementKey = '0;1';
 let activeWorldInstances = [];
@@ -382,8 +574,6 @@ const tmpQuat = new THREE.Quaternion();
 const Z_UNIT = new THREE.Vector3(0, 0, 1);
 const X_UNIT = new THREE.Vector3(1, 0, 0);
 
-// Извлекаем точный образ исходной оси Z Desmos (оси витков / Ин-Ян)
-// из 3-го столбца матрицы базовой оболочки 1.0 после её поворота на 45°.
 function getLocalSpringAxis(elData) {
   const baseNode = elData?.nodes?.find(n => n.bucket === '1' && n.signFlag > 0) || elData?.nodes?.[0];
   if (baseNode) {
@@ -393,8 +583,6 @@ function getLocalSpringAxis(elData) {
   return new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2).normalize();
 }
 
-// Матрица сжатия / растяжения вдоль оси u: M = I + (s - 1) * u * u^T
-// Сохраняет круглые пропорции символа Ин-Ян 1:1 и сжимает только шаг витков.
 function buildSpringCompressionMatrix(s, elData, targetMat) {
   const u = getLocalSpringAxis(elData);
   const k = s - 1.0;
@@ -413,6 +601,86 @@ function buildSpringCompressionMatrix(s, elData, targetMat) {
   return targetMat;
 }
 
+function parseRybnikovFraction(numStr, elData) {
+  const s = String(numStr ?? '').trim();
+  const m = s.match(/^(\d+)\s*\/\s*(\d+)$/);
+  if (m) {
+    return { top: parseInt(m[1], 10), bot: parseInt(m[2], 10), raw: s };
+  }
+  const c = Number.isFinite(elData?.C) ? elData.C : 0;
+  const n = Number.isFinite(elData?.N) ? elData.N : 0;
+  return { top: c, bot: n, raw: s || `${c}/${n}` };
+}
+
+function updateElementCaptionCard(elData, stats = {}) {
+  const titleEl = document.getElementById('cap-el-title');
+  const rusEl = document.getElementById('cap-el-rus');
+  const famEl = document.getElementById('cap-el-family');
+  const pillsEl = document.getElementById('cap-el-pills');
+  const subEl = document.getElementById('cap-el-sub');
+  if (!titleEl || !pillsEl) return;
+
+  const frac = parseRybnikovFraction(elData.num, elData);
+  const pPow = Number.isInteger(elData.period) ? elData.period : 0;
+  const periodCap = Math.pow(2, pPow);
+  const periodName = PERIOD_NAMES_RU[elData.period] || `${pPow}-й род`;
+
+  const hasExplicitValence = elData.valence !== undefined && elData.valence !== null && elData.valence !== '';
+  const valenceVal = hasExplicitValence
+    ? elData.valence
+    : (frac.bot === 0 || frac.top === 0 ? 0 : Math.min(frac.top, Math.max(0, frac.bot - frac.top)));
+
+  const famMap = {
+    noble: 'Инертный газ (0)',
+    alkali: 'Газ',
+    nonmet: 'Полупроводник',
+    trans: 'Проводник / магн.'
+  };
+  const rawFam = elData.family || elData.fam || elData.groupName || elData.type || '';
+  const famLabel = famMap[rawFam] || rawFam || (
+    frac.bot === 0 ? 'Базовый (0/0)' :
+    frac.top === 0 ? 'Инертный (0)' :
+    (frac.top % 2 === 1 ? 'Нечётн. диполь' : 'Чётная пара')
+  );
+
+  const symMode = (frac.bot === 0 || frac.top === 0)
+    ? 'замкнутый (0)'
+    : (frac.top % 2 === 1 ? 'диполь 0.5' : 'чётная пара');
+
+  const totalVisible = stats.totalVisible ?? elData.nodes.length;
+  const axisCount = stats.axisCount ?? 1;
+  const sphereAxesCount = stats.sphereAxesCount ?? 1;
+  const stretchFactor = stats.stretchFactor ?? 1.0;
+
+  titleEl.textContent = `${elData.name} [${elData.sym}]`;
+  if (rusEl) rusEl.textContent = `РУС-${elData.rus}`;
+  if (famEl) famEl.textContent = famLabel;
+
+  const valenceHint = hasExplicitValence
+    ? 'Валентность из базы элемента'
+    : 'Расчётная симметричная валентность min(C, N−C)';
+
+  const pills = [
+    `<span class="cap-pill accent-cyan">Индекс: <b>${frac.raw}</b></span>`,
+    `<span class="cap-pill accent-gold" title="${valenceHint}">Валентность: <b>${valenceVal}</b></span>`,
+    `<span class="cap-pill" title="Верхний индекс C (линии проводимости)">Линии C: <b>${frac.top}</b></span>`,
+    `<span class="cap-pill">Род: <b>${periodName} (${periodCap})</b></span>`,
+    `<span class="cap-pill">Симметрия: <b>${symMode}</b></span>`,
+    `<span class="cap-pill">Оболочек: <b>${elData.nodes.length}</b></span>`,
+    `<span class="cap-pill">В 3D: <b>${totalVisible}</b> (${axisCount}×${sphereAxesCount})</span>`,
+    `<span class="cap-pill">Пружина: <b>${stretchFactor.toFixed(2)}</b></span>`
+  ];
+  pillsEl.innerHTML = pills.join('');
+
+  if (subEl) {
+    const tmpDiv = document.createElement('div');
+    tmpDiv.innerHTML = elData.desc || '';
+    const plainDesc = (tmpDiv.textContent || tmpDiv.innerText || '').trim();
+    subEl.textContent = plainDesc;
+    subEl.title = plainDesc;
+  }
+}
+
 function rebuildNodesForCurrentElement(elData) {
   const parityMode = document.getElementById('fractal-parity-mode')?.value || 'tier';
   const vserodMode = document.getElementById('vserod-mode-select')?.value || 'fractal';
@@ -425,6 +693,7 @@ function updateElement2DReference(elData) {
   const cardSvg = document.getElementById('ref2d-svg');
   const ovImg = document.getElementById('overlay-2d-img');
   const ovSvg = document.getElementById('overlay-2d-svg');
+  const capThumb = document.getElementById('caption-2d-thumb');
 
   const svgMarkup = buildElement2DSvg(elData);
   fnLabel.textContent = `РУС-${elData.rus} (${elData.num}) • ${elData.nodes.length} обол.`;
@@ -434,8 +703,21 @@ function updateElement2DReference(elData) {
   cardSvg.innerHTML = svgMarkup;
 
   ovImg.style.display = 'none';
-  ovSvg.style.display = 'block';
+  ovSvg.style.display = 'flex';
+  ovSvg.style.width = '64%';
+  ovSvg.style.height = '64%';
   ovSvg.innerHTML = svgMarkup;
+
+  if (capThumb) {
+    capThumb.innerHTML = svgMarkup;
+    const refBox = document.getElementById('ref2d-preview-box');
+    if (refBox) {
+      const refBg = getComputedStyle(refBox).backgroundColor;
+      if (refBg && refBg !== 'rgba(0, 0, 0, 0)' && refBg !== 'transparent') {
+        capThumb.style.backgroundColor = refBg;
+      }
+    }
+  }
 }
 
 function warpGluedAxis(d, breatheDelta) {
@@ -451,56 +733,61 @@ function selectElement(id) {
   document.getElementById('vserod-mode-row').style.display = (id === '0;1') ? 'flex' : 'none';
   rebuildNodesForCurrentElement(elData);
   updateElement2DReference(elData);
-  updateInstances(0.0);
+  updateInstances(0.0, false);
 }
 
-function updateInstances(breatheDelta = 0.0) {
+function updateInstances(breatheDelta = 0.0, onlyTransforms = false, stretchOverride = null) {
   const elData = ELEMENTS_DB[currentElementKey];
   const diagAlign = document.getElementById('diag-align').checked;
 
-  const axisCount = parseInt(document.getElementById('axis-count-range').value, 10) || 1;
+  const axisCount = clampInt(document.getElementById('axis-count-range').value, 1, MAX_COPY_LIMIT);
   const axisSpanDeg = parseFloat(document.getElementById('axis-angle-range').value) || 360;
-  const sphereCount = parseInt(document.getElementById('sphere-count-range').value, 10) || 1;
+  const sphereCount = clampInt(document.getElementById('sphere-count-range').value, 1, MAX_COPY_LIMIT);
   const baseRollDeg = parseFloat(document.getElementById('roll-range').value) || 0;
-  const stretchFactor = Math.max(0.05, parseFloat(document.getElementById('stretch-range')?.value) || 1.0);
+  const hasNumStretch = typeof stretchOverride === 'number' && Number.isFinite(stretchOverride);
+  const stretchFactor = Math.max(0.05, hasNumStretch ? stretchOverride : manualBase.stretch);
 
   const activeAxes = getUniformSphereAxes(sphereCount);
-  rebuildSphereAxesHelper(activeAxes);
 
-  document.getElementById('stage1-badge').textContent = `${axisCount} шт. вокруг оси`;
-  document.getElementById('stage2-badge').textContent = `${activeAxes.length} осей (${activeAxes.length * 2} вершин)`;
+  if (!onlyTransforms) {
+    rebuildSphereAxesHelper(activeAxes);
+    updateBudgetBadge(axisCount, activeAxes.length);
+    document.getElementById('stage1-badge').textContent = `${axisCount} шт. вокруг оси`;
+    document.getElementById('stage2-badge').textContent = `${activeAxes.length} осей (${activeAxes.length * 2} вершин)`;
 
-  const estimatedTotal = elData.nodes.length * axisCount * activeAxes.length;
-  const targetLod = computeTargetLOD(estimatedTotal);
-  if (targetLod.steps !== currentLodSteps || targetLod.radial !== currentLodRadial) {
-    currentLodSteps = targetLod.steps;
-    currentLodRadial = targetLod.radial;
-    rebuildAllGeometries(0);
+    const estimatedTotal = elData.nodes.length * axisCount * activeAxes.length;
+    const targetLod = computeTargetLOD(estimatedTotal);
+    if (targetLod.steps !== currentLodSteps || targetLod.radial !== currentLodRadial) {
+      currentLodSteps = targetLod.steps;
+      currentLodRadial = targetLod.radial;
+      rebuildAllGeometries();
+    }
+
+    const sourceTag = elData.exact
+      ? '<span style="background:#1d4ed8;color:#fff;padding:1px 6px;border-radius:4px;font-size:10.5px;">Эталон Desmos</span>'
+      : '<span style="background:#047857;color:#fff;padding:1px 6px;border-radius:4px;font-size:10.5px;">Рыбников 255</span>';
+
+    document.getElementById('element-desc').innerHTML =
+      `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">` +
+        `<span style="color:#38bdf8;font-weight:700;font-size:13px;">РУС-${elData.rus}: ${elData.name} [${elData.sym}]</span>` +
+        sourceTag +
+      `</div>` +
+      `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px;">Индексы: ${elData.num} • ${PERIOD_NAMES_RU[elData.period]} • Оболочек: ${elData.nodes.length}</div>` +
+      `<div>${elData.desc}</div>`;
+
+    document.getElementById('current-el-badge').textContent =
+      `${elData.name} (${elData.sym}) • РУС-${elData.rus} [${elData.num}]`;
+
+    document.querySelectorAll('.el-cell').forEach(cell => {
+      cell.classList.toggle('selected', cell.dataset.elId === currentElementKey);
+    });
+
+    activeWorldInstances = [];
   }
-
-  const sourceTag = elData.exact
-    ? '<span style="background:#1d4ed8;color:#fff;padding:1px 6px;border-radius:4px;font-size:10.5px;">Эталон Desmos</span>'
-    : '<span style="background:#047857;color:#fff;padding:1px 6px;border-radius:4px;font-size:10.5px;">Рыбников 255</span>';
-
-  document.getElementById('element-desc').innerHTML =
-    `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px;">` +
-      `<span style="color:#38bdf8;font-weight:700;font-size:13px;">РУС-${elData.rus}: ${elData.name} [${elData.sym}]</span>` +
-      sourceTag +
-    `</div>` +
-    `<div style="color:#fbbf24;font-weight:600;margin-bottom:3px;">Индексы: ${elData.num} • ${PERIOD_NAMES_RU[elData.period]} • Оболочек: ${elData.nodes.length}</div>` +
-    `<div>${elData.desc}</div>`;
-
-  document.getElementById('current-el-badge').textContent =
-    `${elData.name} (${elData.sym}) • РУС-${elData.rus} [${elData.num}]`;
-
-  document.querySelectorAll('.el-cell').forEach(cell => {
-    cell.classList.toggle('selected', cell.dataset.elId === currentElementKey);
-  });
 
   const counters = { '1': 0, '0.5': 0, '0.25': 0, '0.125': 0, '0.0625': 0, '0.03125': 0, 'micro': 0 };
   const axisSpanRad = (axisSpanDeg * Math.PI) / 180;
   const rollRad = (baseRollDeg * Math.PI) / 180;
-  activeWorldInstances = [];
 
   const stage1Matrices = [];
   for (let a = 0; a < axisCount; a++) {
@@ -533,6 +820,7 @@ function updateInstances(breatheDelta = 0.0) {
     buildSpringCompressionMatrix(stretchFactor, elData, tmpSpringMat);
   }
 
+  let worldIdx = 0;
   for (let oIdx = 0; oIdx < combinedOrientations.length; oIdx++) {
     const orientMat = combinedOrientations[oIdx];
 
@@ -559,22 +847,28 @@ function updateInstances(breatheDelta = 0.0) {
         e[12] = newCenter * S2;
       }
 
-      // Сжатие / растяжение пружины строго вдоль оси Z Desmos (оси Ин-Ян)
       if (hasSpringStretch) {
         tmpNodeMat.premultiply(tmpSpringMat);
       }
 
       tmpFinalMat.multiplyMatrices(orientMat, tmpNodeMat);
-
       instancedMeshes[b].setMatrixAt(idx, tmpFinalMat);
-      signBuffers[b].setX(idx, node.signFlag);
+
+      if (!onlyTransforms) {
+        signBuffers[b].setX(idx, node.signFlag);
+      }
 
       if (SCALE_CONFIG[b].visible) {
-        activeWorldInstances.push({
-          matrix: tmpFinalMat.clone(),
-          bucket: b,
-          scaleNum: b === 'micro' ? 0.015625 : parseFloat(b)
-        });
+        if (!onlyTransforms) {
+          activeWorldInstances.push({
+            matrix: tmpFinalMat.clone(),
+            bucket: b,
+            scaleNum: b === 'micro' ? 0.015625 : parseFloat(b)
+          });
+        } else if (worldIdx < activeWorldInstances.length) {
+          activeWorldInstances[worldIdx].matrix.copy(tmpFinalMat);
+        }
+        worldIdx++;
       }
     }
   }
@@ -585,73 +879,28 @@ function updateInstances(breatheDelta = 0.0) {
     im.count = counters[b];
     im.visible = cfg.visible;
     im.instanceMatrix.needsUpdate = true;
-    signBuffers[b].needsUpdate = true;
+    if (!onlyTransforms) signBuffers[b].needsUpdate = true;
     if (cfg.visible) totalVisible += counters[b];
   });
 
-  document.getElementById('status-text').textContent = `${totalVisible} Сфир. (ось:${axisCount} × сфера:${activeAxes.length})`;
+  if (!onlyTransforms) {
+    document.getElementById('status-text').textContent = `${totalVisible} Сфир. (ось:${axisCount} × сфера:${activeAxes.length})`;
+    updateElementCaptionCard(elData, {
+      totalVisible,
+      axisCount,
+      sphereAxesCount: activeAxes.length,
+      stretchFactor
+    });
+  }
   requestRender();
 }
 
 // =========================================================================
-// 5. АУДИО, АВТО-РЕЖИССЁР (10 МИН) И ЗАПИСЬ ВИДЕО
+// 5. АУДИО И ЗАПИСЬ ВИДЕО
 // =========================================================================
 const audioEngine = new AudioPythagorasEngine({
   onToast: showToast,
   onRequestRender: requestRender
-});
-
-const director = new VideoDirector10Min({
-  catalog: CATALOG,
-  showToast,
-  requestRender,
-  selectElement,
-  setOrtho: (flag) => setOrthographicMode(flag, true),
-  setSphereCount: (cnt) => {
-    document.getElementById('sphere-count-range').value = cnt;
-    document.getElementById('sphere-count-num').value = cnt;
-    updateInstances(0.0);
-  },
-  setSlicePercent: (pct) => {
-    document.getElementById('slice-enabled').checked = true;
-    document.getElementById('slice-axis').value = 'axis';
-    document.getElementById('slice-pos-range').value = pct;
-    document.getElementById('slice-pos-num').value = pct;
-    updateClippingPlane();
-  },
-  setManualAngles: (rx, ry, rz) => {
-    document.getElementById('rot-x-range').value = rx;
-    document.getElementById('rot-x-num').value = rx;
-    document.getElementById('rot-y-range').value = ry;
-    document.getElementById('rot-y-num').value = ry;
-    document.getElementById('roll-range').value = rz;
-    document.getElementById('roll-num').value = rz;
-    rootSpinGroup.rotation.set(THREE.MathUtils.degToRad(rx), THREE.MathUtils.degToRad(ry), 0);
-    updateInstances(0.0);
-  },
-  setCameraPreset: (preset) => {
-    if (preset === '2d') {
-      setOrthographicMode(true, true);
-      orthoCamera.position.set(0, 0, 350);
-      orthoCamera.zoom = 1.0;
-      orthoCamera.updateProjectionMatrix();
-    } else {
-      setOrthographicMode(false, true);
-      perspCamera.position.copy(START_CAM_POS);
-      perspCamera.updateProjectionMatrix();
-    }
-    controls.target.set(0, 0, 0);
-    controls.update();
-  },
-  setCameraSmooth: (tx, ty, tz, targetZoom) => {
-    activeCamera.position.lerp(new THREE.Vector3(tx, ty, tz), 0.12);
-    if (isOrthoMode) {
-      orthoCamera.zoom += (targetZoom - orthoCamera.zoom) * 0.12;
-      orthoCamera.updateProjectionMatrix();
-    }
-    controls.target.set(0, 0, 0);
-    controls.update();
-  }
 });
 
 let mediaRecorder = null, recordedChunks = [], recTimerInt = null, recStart = 0;
@@ -704,13 +953,13 @@ function stopRecording() {
 }
 
 // =========================================================================
-// 6. ЦИКЛ АНИМАЦИИ
+// 6. ЦИКЛ АНИМАЦИИ (МИКСЕР, ПРУЖИНА ПОД МУЗЫКУ, НЕЗАВИСИМЫЙ АВТО-ПОВОРОТ Y)
 // =========================================================================
 const clock = new THREE.Clock();
 let simTime = 0;
 let lastFrameTime = 0;
-let lastWaveSig = '';
-let wasBreathing = false;
+let wasDynamicTransform = false;
+let wasMixerLive = false;
 
 const _dummy = new THREE.Object3D();
 const _localPt = new THREE.Vector3();
@@ -721,18 +970,14 @@ const _colEmerald = new THREE.Color(0x10b981);
 const _colCyan = new THREE.Color(0x06b6d4);
 const _tmpCol = new THREE.Color();
 
-function applyManualAngles(autoYawDelta) {
+function applyManualAngles(autoYawDelta = 0) {
   const rxDeg = parseFloat(document.getElementById('rot-x-range').value) || 0;
   const ryDeg = parseFloat(document.getElementById('rot-y-range').value) || 0;
-  rootSpinGroup.rotation.x = THREE.MathUtils.degToRad(rxDeg);
-  if (autoYawDelta > 0) {
-    const nextY = ((ryDeg + THREE.MathUtils.radToDeg(autoYawDelta) + 180) % 360) - 180;
-    document.getElementById('rot-y-range').value = nextY.toFixed(1);
-    document.getElementById('rot-y-num').value = nextY.toFixed(1);
-    rootSpinGroup.rotation.y = THREE.MathUtils.degToRad(nextY);
-  } else {
-    rootSpinGroup.rotation.y = THREE.MathUtils.degToRad(ryDeg);
+  if (autoYawDelta !== 0) {
+    autoYawRad = (autoYawRad + autoYawDelta) % (Math.PI * 2);
   }
+  rootSpinGroup.rotation.x = THREE.MathUtils.degToRad(rxDeg);
+  rootSpinGroup.rotation.y = THREE.MathUtils.degToRad(ryDeg) + autoYawRad;
 }
 
 function animate(now) {
@@ -754,71 +999,100 @@ function animate(now) {
   lastFrameTime = now;
 
   const dt = Math.min(clock.getDelta(), 0.05);
-  const directorOn = director.update(dt);
   const musicOn = audioEngine.update(dt) && document.getElementById('chkMusicReact').checked;
-
-  const baseWaveM = parseFloat(document.getElementById('wave-m-range').value) || 0;
-  const effWaveM = musicOn ? Math.max(baseWaveM, audioEngine.smoothCells[7] * 0.9) : baseWaveM;
-  const baseBreathe = parseFloat(document.getElementById('breathe-range').value) || 0;
-  const effBreathe = musicOn ? Math.max(baseBreathe, audioEngine.smoothCells[2] * 0.25) : baseBreathe;
-  const baseSpin = parseFloat(document.getElementById('spin-speed-range').value) || 0;
-  const effSpin = musicOn ? (baseSpin + audioEngine.smoothCells[8] * 0.65) : baseSpin;
   const pulsesOn = document.getElementById('pulse-toggle').checked;
-  const autoOrbit = controls.autoRotate;
 
-  const isAnimating = directorOn || isRecording || musicOn || pulsesOn || autoOrbit ||
-                      effWaveM > 0.005 || effBreathe > 0.002 || effSpin > 0.001;
+  const effWaveM = musicOn
+    ? Math.min(2.5, Math.max(manualBase.waveM, (audioEngine.smoothCells?.[7] ?? 0) * 0.9))
+    : manualBase.waveM;
+  const effBreathe = musicOn
+    ? Math.min(0.6, Math.max(manualBase.breathe, (audioEngine.smoothCells?.[2] ?? 0) * 0.25))
+    : manualBase.breathe;
+  const effSpin = musicOn
+    ? Math.min(2.0, manualBase.spinSpeed + (audioEngine.smoothCells?.[8] ?? 0) * 0.65)
+    : manualBase.spinSpeed;
+  const effPulseSpd = (musicOn && pulsesOn)
+    ? Math.min(3.5, manualBase.pulseSpeed + (audioEngine.smoothCells?.[5] ?? 0) * 1.5)
+    : manualBase.pulseSpeed;
+
+  const springMusicOn = musicOn && (document.getElementById('chkSpringMusic')?.checked ?? true);
+  const springMode = document.getElementById('spring-music-mode')?.value || 'compress';
+  const springDepth = parseFloat(document.getElementById('spring-music-depth')?.value) || 0.45;
+  const springCell = parseInt(document.getElementById('spring-music-cell')?.value, 10) || 1;
+  const springRaw = springMusicOn ? Math.max(0, Math.min(1.5, audioEngine.smoothCells?.[springCell] ?? 0)) : 0;
+
+  let effStretch = manualBase.stretch;
+  if (springMusicOn) {
+    if (springMode === 'compress') {
+      effStretch = Math.max(0.25, Math.min(3.00, manualBase.stretch * (1.0 - springRaw * springDepth)));
+    } else if (springMode === 'expand') {
+      effStretch = Math.max(0.25, Math.min(3.00, manualBase.stretch * (1.0 + springRaw * springDepth)));
+    } else {
+      const swing = Math.sin(simTime * 3.4) * springRaw * springDepth;
+      effStretch = Math.max(0.25, Math.min(3.00, manualBase.stretch * (1.0 + swing)));
+    }
+  }
+
+  const autoOrbit = controls.autoRotate;
+  const isAnimating = isRecording || musicOn || pulsesOn || autoOrbit ||
+                      effWaveM > 0.005 || effBreathe > 0.002 || effSpin > 0.001 ||
+                      wasDynamicTransform || wasMixerLive;
 
   const camMoved = controls.update();
   if (!isAnimating && !needsRender && !camMoved) return;
   needsRender = false;
-  if (isAnimating) simTime += dt;
+  if (musicOn || pulsesOn || autoOrbit || effWaveM > 0.005 || effBreathe > 0.002 || effSpin > 0.001 || isRecording) {
+    simTime += dt;
+  }
 
+  // Живые ползунки-микшеры и полоски уровня под ними
+  if (musicOn) {
+    wasMixerLive = true;
+    setMixerVisual('stretch',    'stretch-range',     'stretch-num',     'mbar-stretch', effStretch,   0.05, 3.00, 2, springMusicOn ? 'mixer-live' : '');
+    setMixerVisual('pulseSpeed', 'pulse-speed-range', 'pulse-speed-num', 'mbar-pulse',   effPulseSpd,  0.1,  3.5,  1, pulsesOn ? 'mixer-live-emerald' : '');
+    setMixerVisual('waveM',      'wave-m-range',      'wave-m-num',      'mbar-wave',    effWaveM,     0.0,  2.5,  2, 'mixer-live');
+    setMixerVisual('breathe',    'breathe-range',     'breathe-num',     'mbar-breathe', effBreathe,   0.0,  0.6,  2, 'mixer-live-emerald');
+    setMixerVisual('spinSpeed',  'spin-speed-range',  'spin-speed-num',  'mbar-spin',    effSpin,      0.0,  2.0,  2, 'mixer-live-amber');
+  } else if (wasMixerLive) {
+    wasMixerLive = false;
+    setMixerVisual('stretch',    'stretch-range',     'stretch-num',     'mbar-stretch', manualBase.stretch,    0.05, 3.00, 2, '');
+    setMixerVisual('pulseSpeed', 'pulse-speed-range', 'pulse-speed-num', 'mbar-pulse',   manualBase.pulseSpeed, 0.1,  3.5,  1, '');
+    setMixerVisual('waveM',      'wave-m-range',      'wave-m-num',      'mbar-wave',    manualBase.waveM,      0.0,  2.5,  2, '');
+    setMixerVisual('breathe',    'breathe-range',     'breathe-num',     'mbar-breathe', manualBase.breathe,    0.0,  0.6,  2, '');
+    setMixerVisual('spinSpeed',  'spin-speed-range',  'spin-speed-num',  'mbar-spin',    manualBase.spinSpeed,  0.0,  2.0,  2, '');
+  }
+
+  // Стоячая волна Хладни считается прямо в вершинном шейдере GPU — передаём только 4 float
   const waveSpeed = parseFloat(document.getElementById('wave-speed-range').value) || 0.8;
+  const waveN = parseInt(document.getElementById('wave-n-num').value, 10) || 7;
+  const waveMMode = parseInt(document.getElementById('wave-mmode-num').value, 10) || 9;
+  const phaseP = effWaveM > 0.005 ? simTime * waveSpeed * 1.1 : 0;
 
-  if (effWaveM > 0.005) {
-    const phaseP = simTime * waveSpeed * 1.1;
-    const sig = `${effWaveM.toFixed(3)}_${phaseP.toFixed(3)}`;
-    if (sig !== lastWaveSig) {
-      lastWaveSig = sig;
-      const thickMult = parseFloat(document.getElementById('thick-range').value) || 0.28;
-      const smoothMode = document.getElementById('smooth-mode').value;
-      const bodyShape = document.getElementById('body-shape').value;
-      const waveN = parseInt(document.getElementById('wave-n-num').value, 10) || 7;
-      const waveMMode = parseInt(document.getElementById('wave-mmode-num').value, 10) || 9;
-      Object.entries(SCALE_CONFIG).forEach(([b, cfg]) => {
-        instancedMeshes[b].geometry.dispose();
-        instancedMeshes[b].geometry = buildExactDesmosGeometry(
-          smoothMode, bodyShape, cfg.baseRadius * thickMult,
-          effWaveM, waveN, waveMMode, phaseP, currentLodSteps, currentLodRadial
-        );
-      });
-    }
-  } else if (lastWaveSig !== '') {
-    lastWaveSig = '';
-    rebuildAllGeometries(0);
+  shaderUniforms.uWaveM.value = effWaveM > 0.005 ? effWaveM : 0.0;
+  shaderUniforms.uWaveN.value = waveN;
+  shaderUniforms.uWaveMMode.value = waveMMode;
+  shaderUniforms.uWavePhase.value = phaseP;
+
+  // Дыхание и пружина — строго через onlyTransforms=true
+  const needBreatheUpdate = effBreathe > 0.002;
+  const needSpringUpdate = springMusicOn && Math.abs(effStretch - manualBase.stretch) > 0.001;
+  const curBreatheDelta = needBreatheUpdate ? (effBreathe * Math.sin(simTime * 1.6)) : 0.0;
+  const restoringDynamic = !needBreatheUpdate && !needSpringUpdate && wasDynamicTransform;
+
+  if (needBreatheUpdate || needSpringUpdate) {
+    wasDynamicTransform = true;
+    updateInstances(curBreatheDelta, true, effStretch);
+  } else if (restoringDynamic) {
+    wasDynamicTransform = false;
+    updateInstances(0.0, true, manualBase.stretch);
   }
 
-  if (effBreathe > 0.002) {
-    wasBreathing = true;
-    updateInstances(effBreathe * Math.sin(simTime * 1.6));
-  } else if (wasBreathing) {
-    wasBreathing = false;
-    updateInstances(0.0);
-  }
-
-  if (!directorOn) {
-    applyManualAngles(effSpin > 0.001 ? dt * effSpin : 0);
-  }
+  // Поворот Y: ползунок остаётся ручным, авто-вращение копится в autoYawRad
+  applyManualAngles(effSpin > 0.001 ? dt * effSpin : 0);
 
   if (pulsesOn && activeWorldInstances.length > 0) {
-    const basePulseSpd = parseFloat(document.getElementById('pulse-speed-range').value) || 0.9;
-    const effPulseSpd = musicOn ? (basePulseSpd + audioEngine.smoothCells[5] * 1.5) : basePulseSpd;
     const pulseCnt = parseInt(document.getElementById('pulse-count-range').value, 10) || 2;
     const smoothMode = document.getElementById('smooth-mode').value;
-    const waveN = parseInt(document.getElementById('wave-n-num').value, 10) || 7;
-    const waveMMode = parseInt(document.getElementById('wave-mmode-num').value, 10) || 9;
-    const phaseP = effWaveM > 0.005 ? simTime * waveSpeed * 1.1 : 0;
 
     let idx = 0;
     for (let i = 0; i < activeWorldInstances.length; i++) {
@@ -852,12 +1126,14 @@ function animate(now) {
   }
 
   const sliceAx = document.getElementById('slice-axis').value;
-  if (sliceAx === 'cam' || sliceAx === 'axis') updateClippingPlane();
+  if (sliceAx === 'cam' || sliceAx === 'axis' || needSpringUpdate || restoringDynamic) {
+    updateClippingPlane(restoringDynamic ? manualBase.stretch : effStretch);
+  }
   renderer.render(scene, activeCamera);
 }
 
 // =========================================================================
-// 7. ИНТЕРФЕЙС, КАМЕРА, ПИВОТ И СЦЕНАРИЙ NOTEBOOKLM
+// 7. ИНТЕРФЕЙС, КАМЕРА И ПИВОТ
 // =========================================================================
 function buildScalesUI() {
   const list = document.getElementById('scales-list');
@@ -876,7 +1152,7 @@ function buildScalesUI() {
   list.querySelectorAll('input[type="checkbox"]').forEach(cb => {
     cb.addEventListener('change', e => {
       SCALE_CONFIG[e.target.dataset.scale].visible = e.target.checked;
-      updateInstances(0.0);
+      updateInstances(0.0, false);
     });
   });
   list.querySelectorAll('input[type="color"]').forEach(cp => {
@@ -895,27 +1171,43 @@ function randomizeSphereOnly() {
   const ry = Math.floor(Math.random() * 360) - 180;
   const rz = Math.floor(Math.random() * 360);
 
-  const sphereCandidates = [3, 4, 5, 6, 8, 10, 12, 16, 21, 32, 42, 64, 81];
-  const sCount = sphereCandidates[Math.floor(Math.random() * sphereCandidates.length)];
+  const mode = document.getElementById('combo-limit-mode')?.value || 'budget256';
+  const curAxis = clampInt(document.getElementById('axis-count-range').value, 1, MAX_COPY_LIMIT);
+  const maxAllowedSphere = mode === 'exclusive'
+    ? MAX_COPY_LIMIT
+    : Math.max(1, Math.floor(MAX_COMBINED_BUDGET / curAxis));
+
+  const allSphereCandidates = [3, 4, 5, 6, 8, 10, 12, 16, 21, 32, 42, 64, 81, 128, 256];
+  const validCandidates = allSphereCandidates.filter(v => v <= maxAllowedSphere);
+  const sCount = validCandidates.length > 0
+    ? validCandidates[Math.floor(Math.random() * validCandidates.length)]
+    : maxAllowedSphere;
+
   const colorModes = ['tier', 'sign', 'chiral'];
   const colMode = colorModes[Math.floor(Math.random() * colorModes.length)];
 
+  autoYawRad = 0;
   document.getElementById('rot-x-range').value = rx;
   document.getElementById('rot-x-num').value = rx;
   document.getElementById('rot-y-range').value = ry;
   document.getElementById('rot-y-num').value = ry;
   document.getElementById('roll-range').value = rz;
   document.getElementById('roll-num').value = rz;
+  applyManualAngles(0);
 
-  document.getElementById('sphere-count-range').value = sCount;
-  document.getElementById('sphere-count-num').value = sCount;
+  const res = enforceCopyLimits('sphere', { rawSphere: sCount, silent: true });
 
   document.getElementById('color-mode').value = colMode;
   shaderUniforms.uColorMode.value = colMode === 'sign' ? 1 : (colMode === 'chiral' ? 2 : 0);
 
-  updateInstances(0.0);
-  const axCur = document.getElementById('axis-count-range').value;
-  showToast(`Сфера: ${sCount} осей (${sCount * 2} вершин) • Вокруг своей оси: ${axCur}`);
+  updateInstances(0.0, false);
+  if (mode === 'exclusive' && curAxis > 1) {
+    showToast(`Сфера: ${res.sphere} осей • Ось сброшена до 1 (режим «Только одно»)`);
+  } else if (validCandidates.length === 0) {
+    showToast(`Сфера ограничена бюджетом: ${res.axis}×${res.sphere} = ${res.axis * res.sphere}/${MAX_COMBINED_BUDGET}`);
+  } else {
+    showToast(`Сфера: ${res.sphere} осей • Вокруг оси: ${res.axis} (${res.axis * res.sphere}/${MAX_COMBINED_BUDGET})`);
+  }
 }
 
 document.querySelectorAll('.tab-btn').forEach(btn => {
@@ -934,7 +1226,87 @@ function bindSlider(rangeId, numId, cb) {
   n.addEventListener('input', () => { r.value = n.value; if (cb) cb(); requestRender(); });
 }
 
-bindSlider('thick-range', 'thick-num', () => { rebuildAllGeometries(); updateInstances(0.0); });
+function bindMixerSlider(rangeId, numId, key, decimals, onManualChange) {
+  const r = document.getElementById(rangeId);
+  const n = document.getElementById(numId);
+  if (!r || !n) return;
+
+  const initVal = parseFloat(r.value);
+  if (!Number.isNaN(initVal)) {
+    manualBase[key] = initVal;
+    lastMixerStr[key] = initVal.toFixed(decimals);
+  }
+
+  const startDrag = () => { activeUserDrag[key] = true; };
+  const endDrag = () => {
+    if (document.activeElement !== n) activeUserDrag[key] = false;
+  };
+
+  r.addEventListener('pointerdown', startDrag);
+  r.addEventListener('mousedown', startDrag);
+  r.addEventListener('touchstart', startDrag, { passive: true });
+  window.addEventListener('pointerup', endDrag);
+  window.addEventListener('mouseup', endDrag);
+  window.addEventListener('touchend', endDrag);
+  window.addEventListener('pointercancel', endDrag);
+
+  n.addEventListener('focus', () => { activeUserDrag[key] = true; });
+  n.addEventListener('blur', () => { activeUserDrag[key] = false; });
+
+  r.addEventListener('input', () => {
+    const v = parseFloat(r.value);
+    if (!Number.isNaN(v)) {
+      manualBase[key] = v;
+      n.value = r.value;
+      lastMixerStr[key] = v.toFixed(decimals);
+      if (onManualChange) onManualChange(v);
+    }
+    requestRender();
+  });
+
+  n.addEventListener('input', () => {
+    const v = parseFloat(n.value);
+    if (!Number.isNaN(v)) {
+      const min = parseFloat(r.min);
+      const max = parseFloat(r.max);
+      const clamped = Number.isNaN(min) || Number.isNaN(max) ? v : Math.max(min, Math.min(max, v));
+      manualBase[key] = clamped;
+      r.value = String(clamped);
+      lastMixerStr[key] = clamped.toFixed(decimals);
+      if (onManualChange) onManualChange(clamped);
+    }
+    requestRender();
+  });
+}
+
+function bindCopyControl(rangeId, numId, source) {
+  const r = document.getElementById(rangeId);
+  const n = document.getElementById(numId);
+  r.addEventListener('input', () => {
+    const rawVal = parseInt(r.value, 10);
+    if (source === 'axis') enforceCopyLimits('axis', { rawAxis: rawVal });
+    else enforceCopyLimits('sphere', { rawSphere: rawVal });
+    updateInstances(0.0, false);
+  });
+  n.addEventListener('input', () => {
+    const trimmed = n.value.trim();
+    if (trimmed === '') return;
+    const rawVal = parseInt(trimmed, 10);
+    if (Number.isNaN(rawVal)) return;
+    if (source === 'axis') enforceCopyLimits('axis', { rawAxis: rawVal });
+    else enforceCopyLimits('sphere', { rawSphere: rawVal });
+    updateInstances(0.0, false);
+  });
+  n.addEventListener('change', () => {
+    const rawVal = parseInt(n.value, 10);
+    const safeVal = Number.isNaN(rawVal) ? 1 : rawVal;
+    if (source === 'axis') enforceCopyLimits('axis', { rawAxis: safeVal });
+    else enforceCopyLimits('sphere', { rawSphere: safeVal });
+    updateInstances(0.0, false);
+  });
+}
+
+bindSlider('thick-range', 'thick-num', () => { rebuildAllGeometries(); updateInstances(0.0, false); });
 bindSlider('outer-alpha-range', 'outer-alpha-num', () => {
   const a = parseFloat(document.getElementById('outer-alpha-range').value) || 0.42;
   if (instancedMaterials['1']) {
@@ -944,51 +1316,103 @@ bindSlider('outer-alpha-range', 'outer-alpha-num', () => {
     instancedMaterials['1'].needsUpdate = true;
   }
 });
-bindSlider('rot-x-range', 'rot-x-num');
-bindSlider('rot-y-range', 'rot-y-num');
-bindSlider('roll-range', 'roll-num', () => updateInstances(0.0));
+bindSlider('rot-x-range', 'rot-x-num', () => applyManualAngles(0));
+bindSlider('rot-y-range', 'rot-y-num', () => applyManualAngles(0));
+bindSlider('roll-range', 'roll-num', () => updateInstances(0.0, false));
 
-bindSlider('axis-count-range', 'axis-count-num', () => updateInstances(0.0));
-bindSlider('axis-angle-range', 'axis-angle-num', () => updateInstances(0.0));
-bindSlider('sphere-count-range', 'sphere-count-num', () => updateInstances(0.0));
-
-bindSlider('stretch-range', 'stretch-num', () => {
-  updateInstances(0.0);
+document.getElementById('btnResetYaw')?.addEventListener('click', () => {
+  autoYawRad = 0;
+  document.getElementById('rot-y-range').value = '0';
+  document.getElementById('rot-y-num').value = '0';
+  applyManualAngles(0);
   updateClippingPlane();
+  showToast('Поворот по Y и авто-вращение сброшены в 0°');
+  requestRender();
+});
+
+bindCopyControl('axis-count-range', 'axis-count-num', 'axis');
+bindCopyControl('sphere-count-range', 'sphere-count-num', 'sphere');
+bindSlider('axis-angle-range', 'axis-angle-num', () => updateInstances(0.0, false));
+
+document.getElementById('combo-limit-mode').addEventListener('change', () => {
+  const ax = clampInt(document.getElementById('axis-count-range').value, 1, MAX_COPY_LIMIT);
+  const sp = clampInt(document.getElementById('sphere-count-range').value, 1, MAX_COPY_LIMIT);
+  const keep = sp >= ax ? 'sphere' : 'axis';
+  enforceCopyLimits(keep, { rawAxis: ax, rawSphere: sp });
+  updateInstances(0.0, false);
+});
+
+// Ползунки-микшеры (базовые значения хранятся в manualBase)
+bindMixerSlider('stretch-range', 'stretch-num', 'stretch', 2, (val) => {
+  updateInstances(0.0, false, val);
+  updateClippingPlane(val);
 });
 document.getElementById('btnStretchSquare').addEventListener('click', () => {
+  manualBase.stretch = 0.78;
   document.getElementById('stretch-range').value = '0.78';
   document.getElementById('stretch-num').value = '0.78';
-  updateInstances(0.0);
-  updateClippingPlane();
+  lastMixerStr.stretch = '0.78';
+  updateInstances(0.0, false, manualBase.stretch);
+  updateClippingPlane(manualBase.stretch);
   showToast('Сжатие пружины по оси Ин-Ян: 7/9 (0.78)');
 });
 document.getElementById('btnStretchReset').addEventListener('click', () => {
+  manualBase.stretch = 1.00;
   document.getElementById('stretch-range').value = '1.00';
   document.getElementById('stretch-num').value = '1.00';
-  updateInstances(0.0);
-  updateClippingPlane();
+  lastMixerStr.stretch = '1.00';
+  updateInstances(0.0, false, manualBase.stretch);
+  updateClippingPlane(manualBase.stretch);
   showToast('Пропорции оси Ин-Ян возвращены к 1.00');
+});
+
+document.getElementById('spring-music-depth')?.addEventListener('input', e => {
+  const lbl = document.getElementById('spring-music-depth-lbl');
+  if (lbl) lbl.textContent = `${Math.round((parseFloat(e.target.value) || 0.45) * 100)}%`;
+  requestRender();
+});
+document.getElementById('chkSpringMusic')?.addEventListener('change', requestRender);
+document.getElementById('spring-music-mode')?.addEventListener('change', requestRender);
+document.getElementById('spring-music-cell')?.addEventListener('change', requestRender);
+
+document.querySelectorAll('.axis-preset-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const val = parseInt(btn.dataset.acount, 10) || 1;
+    enforceCopyLimits('axis', { rawAxis: val });
+    updateInstances(0.0, false);
+  });
 });
 
 document.querySelectorAll('.sphere-preset-btn').forEach(btn => {
   btn.addEventListener('click', () => {
     const val = parseInt(btn.dataset.scount, 10) || 1;
-    document.getElementById('sphere-count-range').value = val;
-    document.getElementById('sphere-count-num').value = val;
-    updateInstances(0.0);
+    enforceCopyLimits('sphere', { rawSphere: val });
+    updateInstances(0.0, false);
   });
 });
 
-bindSlider('slice-pos-range', 'slice-pos-num', updateClippingPlane);
-bindSlider('pulse-speed-range', 'pulse-speed-num');
+bindSlider('slice-pos-range', 'slice-pos-num', () => updateClippingPlane());
+bindMixerSlider('pulse-speed-range', 'pulse-speed-num', 'pulseSpeed', 1);
 bindSlider('pulse-count-range', 'pulse-count-num');
-bindSlider('wave-m-range', 'wave-m-num', () => { rebuildAllGeometries(); updateInstances(0.0); });
-bindSlider('wave-speed-range', 'wave-speed-num');
-bindSlider('breathe-range', 'breathe-num', () => {
-  if ((parseFloat(document.getElementById('breathe-range').value) || 0) <= 0.002) updateInstances(0.0);
+
+// Ползунок и моды волны Хладни только меняют uniform-ы в GPU, без пересборки геометрии
+bindMixerSlider('wave-m-range', 'wave-m-num', 'waveM', 2, (mVal) => {
+  shaderUniforms.uWaveM.value = mVal > 0.005 ? mVal : 0.0;
 });
-bindSlider('spin-speed-range', 'spin-speed-num');
+document.getElementById('wave-n-num').addEventListener('input', e => {
+  shaderUniforms.uWaveN.value = parseInt(e.target.value, 10) || 7;
+  requestRender();
+});
+document.getElementById('wave-mmode-num').addEventListener('input', e => {
+  shaderUniforms.uWaveMMode.value = parseInt(e.target.value, 10) || 9;
+  requestRender();
+});
+bindSlider('wave-speed-range', 'wave-speed-num');
+
+bindMixerSlider('breathe-range', 'breathe-num', 'breathe', 2, (v) => {
+  if (v <= 0.002) updateInstances(0.0, true, manualBase.stretch);
+});
+bindMixerSlider('spin-speed-range', 'spin-speed-num', 'spinSpeed', 2);
 
 document.getElementById('vserod-mode-select').addEventListener('change', () => {
   selectElement(currentElementKey);
@@ -1002,6 +1426,25 @@ document.getElementById('overlay-2d-toggle').addEventListener('change', e => {
 });
 document.getElementById('overlay-2d-alpha').addEventListener('input', e => {
   document.getElementById('overlay-2d-layer').style.opacity = e.target.value;
+});
+
+function setCaptionCardVisible(show) {
+  const card = document.getElementById('element-caption-card');
+  const chk = document.getElementById('caption-card-toggle');
+  if (card) card.classList.toggle('hidden', !show);
+  if (chk) chk.checked = show;
+}
+document.getElementById('caption-card-toggle')?.addEventListener('change', e => {
+  setCaptionCardVisible(e.target.checked);
+});
+document.getElementById('cap-close-btn')?.addEventListener('click', () => {
+  setCaptionCardVisible(false);
+});
+document.getElementById('caption-2d-thumb')?.addEventListener('click', () => {
+  const ovChk = document.getElementById('overlay-2d-toggle');
+  if (!ovChk) return;
+  ovChk.checked = !ovChk.checked;
+  ovChk.dispatchEvent(new Event('change'));
 });
 
 document.getElementById('lock-pivot-center').addEventListener('change', e => {
@@ -1027,6 +1470,7 @@ document.getElementById('btnOrthoToggle').addEventListener('click', () => {
 
 document.getElementById('view-2d-btn').addEventListener('click', () => {
   setOrthographicMode(true, true);
+  autoYawRad = 0;
   document.getElementById('diag-align').checked = true;
   document.getElementById('rot-x-range').value = 0; document.getElementById('rot-x-num').value = 0;
   document.getElementById('rot-y-range').value = 0; document.getElementById('rot-y-num').value = 0;
@@ -1037,17 +1481,18 @@ document.getElementById('view-2d-btn').addEventListener('click', () => {
   orthoCamera.updateProjectionMatrix();
   controls.target.set(0, 0, 0);
   controls.update();
-  updateInstances(0.0);
+  updateInstances(0.0, false);
   showToast('2D-вид Рыбникова: ортография, задняя часть скрыта за передней');
 });
 
 document.getElementById('view-yinyang-btn').addEventListener('click', () => {
+  autoYawRad = 0;
   document.getElementById('diag-align').checked = true;
   document.getElementById('rot-x-range').value = 0; document.getElementById('rot-x-num').value = 0;
   document.getElementById('rot-y-range').value = 0; document.getElementById('rot-y-num').value = 0;
   document.getElementById('roll-range').value = 0;  document.getElementById('roll-num').value = 0;
   rootSpinGroup.rotation.set(0, 0, 0);
-  updateInstances(0.0);
+  updateInstances(0.0, false);
   const elData = ELEMENTS_DB[currentElementKey];
   const u = getLocalSpringAxis(elData);
   const dist = 350;
@@ -1097,20 +1542,20 @@ document.getElementById('show-grid-wire').addEventListener('change', e => {
 document.getElementById('pulse-toggle').addEventListener('change', requestRender);
 document.getElementById('perf-mode').addEventListener('change', () => {
   const elData = ELEMENTS_DB[currentElementKey];
-  const axisCount = parseInt(document.getElementById('axis-count-range').value, 10) || 1;
-  const sphereCount = parseInt(document.getElementById('sphere-count-range').value, 10) || 1;
+  const axisCount = clampInt(document.getElementById('axis-count-range').value, 1, MAX_COPY_LIMIT);
+  const sphereCount = clampInt(document.getElementById('sphere-count-range').value, 1, MAX_COPY_LIMIT);
   const targetLod = computeTargetLOD(elData.nodes.length * axisCount * sphereCount);
   currentLodSteps = targetLod.steps;
   currentLodRadial = targetLod.radial;
-  rebuildAllGeometries(0);
-  updateInstances(0.0);
+  rebuildAllGeometries();
+  updateInstances(0.0, false);
 });
 
 document.getElementById('fractal-parity-mode').addEventListener('change', () => {
   selectElement(currentElementKey);
 });
-document.getElementById('smooth-mode').addEventListener('change', () => { rebuildAllGeometries(); updateInstances(0.0); });
-document.getElementById('body-shape').addEventListener('change', () => { rebuildAllGeometries(); updateInstances(0.0); });
+document.getElementById('smooth-mode').addEventListener('change', () => { rebuildAllGeometries(); updateInstances(0.0, false); });
+document.getElementById('body-shape').addEventListener('change', () => { rebuildAllGeometries(); updateInstances(0.0, false); });
 document.getElementById('color-mode').addEventListener('change', e => {
   const val = e.target.value;
   shaderUniforms.uColorMode.value = val === 'sign' ? 1 : (val === 'chiral' ? 2 : 0);
@@ -1120,9 +1565,9 @@ document.getElementById('wire-edge-toggle').addEventListener('change', e => {
   shaderUniforms.uRimBoost.value = e.target.checked ? 1.0 : 0.0;
   requestRender();
 });
-document.getElementById('diag-align').addEventListener('change', () => { updateInstances(0.0); updateClippingPlane(); });
-document.getElementById('slice-enabled').addEventListener('change', updateClippingPlane);
-document.getElementById('slice-axis').addEventListener('change', updateClippingPlane);
+document.getElementById('diag-align').addEventListener('change', () => { updateInstances(0.0, false); updateClippingPlane(); });
+document.getElementById('slice-enabled').addEventListener('change', () => updateClippingPlane());
+document.getElementById('slice-axis').addEventListener('change', () => updateClippingPlane());
 
 document.getElementById('quick-axis-slice-btn').addEventListener('click', () => {
   const curPos = parseFloat(document.getElementById('slice-pos-range').value);
@@ -1157,43 +1602,12 @@ document.getElementById('autorotate-toggle').addEventListener('change', e => {
 document.getElementById('scales-all-btn').addEventListener('click', () => {
   Object.keys(SCALE_CONFIG).forEach(k => { SCALE_CONFIG[k].visible = true; });
   document.querySelectorAll('#scales-list input[type="checkbox"]').forEach(cb => { cb.checked = true; });
-  updateInstances(0.0);
+  updateInstances(0.0, false);
 });
 
 document.getElementById('btnRandomize').addEventListener('click', randomizeSphereOnly);
 document.getElementById('btnRandomizePanel').addEventListener('click', randomizeSphereOnly);
 
-function openScriptModal() {
-  document.getElementById('notebooklm-script-text').value = director.generateNotebookLMScript();
-  document.getElementById('script-modal').classList.remove('hidden');
-}
-document.getElementById('btnDirectorToggle').addEventListener('click', () => {
-  if (director.active) director.stop();
-  else director.start();
-});
-document.getElementById('btnStartDirectorPanel').addEventListener('click', () => director.start());
-document.getElementById('btnStopDirector').addEventListener('click', () => director.stop());
-document.getElementById('btnOpenScript').addEventListener('click', openScriptModal);
-document.getElementById('btnScriptFromPanel').addEventListener('click', openScriptModal);
-document.getElementById('close-script-btn').addEventListener('click', () => document.getElementById('script-modal').classList.add('hidden'));
-document.getElementById('btnCopyScript').addEventListener('click', () => {
-  const txt = document.getElementById('notebooklm-script-text').value;
-  navigator.clipboard.writeText(txt).then(() => showToast('Сценарий на 10 мин скопирован в буфер обмена!'));
-});
-document.getElementById('btnDownloadScript').addEventListener('click', () => {
-  const txt = document.getElementById('notebooklm-script-text').value;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain;charset=utf-8' }));
-  a.download = `notebooklm_sfiral_10min_${Date.now()}.txt`;
-  a.click();
-  showToast('Файл сценария сохранён!');
-});
-document.getElementById('btnRunScriptVideo').addEventListener('click', () => {
-  document.getElementById('script-modal').classList.add('hidden');
-  director.start();
-});
-
-// Таблица 255 элементов с фильтрацией
 function refreshTable255() {
   renderRybnikov2DTable(
     CATALOG,
