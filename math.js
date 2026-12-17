@@ -6,6 +6,7 @@ export const OMEGA_0 = 2.5 * Math.PI;
 export const C2_COEFF = 6 - (Math.PI * Math.PI) / 8;
 export const DIAG_RAY = new THREE.Matrix4().makeRotationY(Math.PI / 4);
 export const S2 = Math.SQRT2;
+export const MAX_SPHERE_AXES = 256;
 
 const _pTmp = new THREE.Vector3();
 const _dTmp = new THREE.Vector3();
@@ -69,6 +70,7 @@ export function evalAlpha1(s) {
   return s >= 0 ? -evalAlpha0(1 - s) : -evalAlpha0(1 + s);
 }
 
+// Используется только для фазовых импульсов (точки), основная сетка деформируется на GPU
 export function evalDeformedSfiralPointAndVel(t, mode, waveM, waveN, waveMMode, phaseP, outPos, outVel) {
   evalSfiralPointAndVel(t, mode, outPos, outVel);
   if (waveM <= 0.0001) return;
@@ -79,9 +81,9 @@ export function evalDeformedSfiralPointAndVel(t, mode, waveM, waveN, waveMMode, 
   else _U1.set(1, 0, 0);
   _U2.crossVectors(_T1, _U1).normalize();
 
-  const polePin = Math.pow(Math.max(0.0, Math.sin(Math.PI * 0.5 * (t + 1.0))), 2.0);
-  const sCenterGuard = Math.tanh(Math.pow(Math.abs(t) * 4.5, 2.0));
   const arg = Math.PI * 0.5 * (t + 1.0);
+  const polePin = Math.pow(Math.max(0.0, Math.sin(arg)), 2.0);
+  const sCenterGuard = Math.tanh(Math.pow(Math.abs(t) * 4.5, 2.0));
   const pArg = Math.PI * 0.5 * phaseP;
 
   const standing = (
@@ -151,7 +153,7 @@ const EXACT_SYMMETRY_AXES = {
 const FIB_CACHE = new Map();
 
 export function getUniformSphereAxes(count) {
-  const n = Math.max(1, Math.min(321, Math.round(count)));
+  const n = Math.max(1, Math.min(MAX_SPHERE_AXES, Math.round(count)));
   if (EXACT_SYMMETRY_AXES[n]) return EXACT_SYMMETRY_AXES[n];
   if (FIB_CACHE.has(n)) return FIB_CACHE.get(n);
 
@@ -167,12 +169,14 @@ export function getUniformSphereAxes(count) {
   return axes;
 }
 
-export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, waveM, waveN, waveMMode, phaseP, lodSteps, lodRadial) {
-  const steps = waveM > 0.001 ? Math.max(lodSteps, 720) : lodSteps;
+// Базовая сетка + статический атрибут aWaveDir для мгновенной деформации в вершинном шейдере GPU
+export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, _waveM, _waveN, _waveMMode, _phaseP, lodSteps, lodRadial) {
+  const steps = Math.max(8, lodSteps);
   const radialSegs = bodyShape === 'ribbon' ? 2 : lodRadial;
   const positions = [];
   const normals = [];
   const uvs = [];
+  const waveDirs = [];
   const indices = [];
 
   const p0 = new THREE.Vector3();
@@ -187,13 +191,24 @@ export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, waveM, w
     const uNorm = i / steps;
     const t = -1.0 + 2.0 * uNorm;
 
-    evalDeformedSfiralPointAndVel(t, smoothMode, waveM, waveN, waveMMode, phaseP, p0, v1);
+    evalSfiralPointAndVel(t, smoothMode, p0, v1);
 
     T1.copy(v1).normalize();
     const xyLen = Math.hypot(T1.x, T1.y);
     if (xyLen > 1e-7) U1.set(-T1.y / xyLen, T1.x / xyLen, 0);
     else U1.set(1, 0, 0);
     U2.crossVectors(_T1.copy(T1), U1).normalize();
+
+    // Вектор смещения волны Хладни (не зависит от M, n, m и фазы — запекается один раз)
+    const arg = Math.PI * uNorm;
+    const polePin = Math.pow(Math.max(0.0, Math.sin(arg)), 2.0);
+    const sCenterGuard = Math.tanh(Math.pow(Math.abs(t) * 4.5, 2.0));
+    const wGain = 7.5 * polePin * sCenterGuard;
+    const cArg = Math.cos(arg);
+    const sArg = Math.sin(arg);
+    const wx = (U1.x * cArg + U2.x * sArg) * wGain;
+    const wy = (U1.y * cArg + U2.y * sArg) * wGain;
+    const wz = (U1.z * cArg + U2.z * sArg) * wGain;
 
     const alpha = evalAlpha1(t);
 
@@ -208,6 +223,7 @@ export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, waveM, w
       );
       normals.push(surfNorm.x, surfNorm.y, surfNorm.z, surfNorm.x, surfNorm.y, surfNorm.z);
       uvs.push(uNorm, 0, uNorm, 1);
+      waveDirs.push(wx, wy, wz, wx, wy, wz);
 
       if (i < steps) {
         const base = i * 2;
@@ -226,6 +242,7 @@ export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, waveM, w
         );
         normals.push(surfNorm.x, surfNorm.y, surfNorm.z);
         uvs.push(uNorm, j / radialSegs);
+        waveDirs.push(wx, wy, wz);
       }
       if (i < steps) {
         const rowStride = radialSegs + 1;
@@ -244,6 +261,7 @@ export function buildExactDesmosGeometry(smoothMode, bodyShape, radius, waveM, w
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geom.setAttribute('aWaveDir', new THREE.Float32BufferAttribute(waveDirs, 3));
   geom.setIndex(indices);
   return geom;
 }
