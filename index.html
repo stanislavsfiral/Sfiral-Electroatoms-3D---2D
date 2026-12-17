@@ -5,6 +5,234 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Сфиралиум — Таблица электроатомов Русов (255 ячеек Рыбникова + 3D WebGL)</title>
   <link rel="stylesheet" href="style.css" />
+  <style>
+    /* Центровка 2D-слоя и скрытие HUD во время записи */
+    #overlay-2d-img,
+    #overlay-2d-svg {
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      object-fit: contain;
+      line-height: 0;
+    }
+    #overlay-2d-layer svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #hud-top.rec-hidden {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-10px);
+    }
+
+    /* Живой микшер под музыку */
+    .mixer-bar {
+      width: 100%;
+      height: 3px;
+      margin: -2px 0 4px 0;
+      background: rgba(148, 163, 184, 0.16);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .mixer-bar-fill {
+      width: 100%;
+      height: 100%;
+      transform-origin: left center;
+      transform: scaleX(0);
+      border-radius: 999px;
+      will-change: transform;
+      opacity: 0.92;
+    }
+    input[type="range"].mixer-live {
+      accent-color: #38bdf8;
+      filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.6));
+    }
+    input[type="range"].mixer-live-emerald {
+      accent-color: #10b981;
+      filter: drop-shadow(0 0 4px rgba(16, 185, 129, 0.6));
+    }
+    input[type="range"].mixer-live-amber {
+      accent-color: #fbbf24;
+      filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.6));
+    }
+    .spring-music-row {
+      gap: 6px;
+      flex-wrap: wrap;
+      font-size: 11px;
+    }
+    .spring-music-row select {
+      font-size: 11px;
+      padding: 2px 4px;
+    }
+
+    /* Нижняя карточка подписи элемента под 3D/2D моделью */
+    #element-caption-card {
+      position: fixed;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 45;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      width: fit-content;
+      max-width: min(760px, calc(100vw - 24px));
+      padding: 8px 12px 8px 8px;
+      background: rgba(7, 12, 26, 0.88);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 13px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+      color: #f1f5f9;
+      pointer-events: auto;
+    }
+    #element-caption-card.hidden {
+      display: none;
+    }
+    #element-caption-card .cap-thumb {
+      width: 68px;
+      height: 68px;
+      min-width: 68px;
+      flex: 0 0 68px;
+      background: rgba(11, 18, 36, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 9px;
+      padding: 3px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    #element-caption-card .cap-thumb svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #element-caption-card .cap-body {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    #element-caption-card .cap-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      line-height: 1.2;
+    }
+    #element-caption-card .cap-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: #fde68a;
+    }
+    #element-caption-card .cap-badge-rus {
+      font-size: 11px;
+      font-weight: 700;
+      color: #bae6fd;
+      background: rgba(29, 78, 216, 0.42);
+      border: 1px solid rgba(56, 189, 248, 0.5);
+      border-radius: 5px;
+      padding: 1px 6px;
+    }
+    #element-caption-card .cap-badge-fam {
+      font-size: 11px;
+      font-weight: 600;
+      color: #a7f3d0;
+      background: rgba(6, 95, 70, 0.42);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      border-radius: 5px;
+      padding: 1px 6px;
+    }
+    #element-caption-card .cap-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 6px;
+    }
+    #element-caption-card .cap-pill {
+      font-size: 11px;
+      line-height: 1.25;
+      color: #cbd5e1;
+      background: rgba(15, 23, 42, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      border-radius: 6px;
+      padding: 2px 6px;
+      white-space: nowrap;
+    }
+    #element-caption-card .cap-pill b {
+      color: #f8fafc;
+      font-weight: 700;
+    }
+    #element-caption-card .cap-pill.accent-gold {
+      border-color: rgba(251, 191, 36, 0.55);
+      color: #fde68a;
+    }
+    #element-caption-card .cap-pill.accent-gold b {
+      color: #fef08a;
+    }
+    #element-caption-card .cap-pill.accent-cyan {
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #bae6fd;
+    }
+    #element-caption-card .cap-pill.accent-cyan b {
+      color: #e0f2fe;
+    }
+    #element-caption-card .cap-sub {
+      font-size: 11px;
+      color: #94a3b8;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 600px;
+    }
+    #element-caption-card .cap-close {
+      align-self: flex-start;
+      background: transparent;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #94a3b8;
+      border-radius: 6px;
+      width: 22px;
+      height: 22px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+      padding: 0;
+    }
+    #element-caption-card .cap-close:hover {
+      color: #f8fafc;
+      border-color: #f43f5e;
+      background: rgba(244, 63, 94, 0.2);
+    }
+    @media (max-width: 768px) {
+      #element-caption-card {
+        bottom: 8px;
+        max-width: calc(100vw - 14px);
+        gap: 8px;
+        padding: 6px 8px 6px 6px;
+      }
+      #element-caption-card .cap-thumb {
+        width: 52px;
+        height: 52px;
+        min-width: 52px;
+        flex: 0 0 52px;
+      }
+      #element-caption-card .cap-title {
+        font-size: 13px;
+      }
+      #element-caption-card .cap-pill {
+        font-size: 10px;
+        padding: 1px 5px;
+      }
+      #element-caption-card .cap-sub {
+        max-width: 220px;
+        font-size: 10px;
+      }
+    }
+  </style>
   <script type="importmap">
     {
       "imports": {
@@ -38,6 +266,21 @@
     <div id="overlay-2d-svg"></div>
   </div>
 
+  <!-- НИЖНЯЯ КАРТОЧКА ПОДПИСИ ЭЛЕМЕНТА ПОД МОДЕЛЬЮ -->
+  <div id="element-caption-card">
+    <div id="caption-2d-thumb" class="cap-thumb ref2d-preview" title="Нажмите, чтобы включить или выключить 2D-схему поверх 3D"></div>
+    <div class="cap-body">
+      <div class="cap-head">
+        <span id="cap-el-title" class="cap-title">Всерод [ВСЕРОД]</span>
+        <span id="cap-el-rus" class="cap-badge-rus mono">РУС-1</span>
+        <span id="cap-el-family" class="cap-badge-fam">Базовый род</span>
+      </div>
+      <div id="cap-el-pills" class="cap-pills"></div>
+      <div id="cap-el-sub" class="cap-sub"></div>
+    </div>
+    <button id="cap-close-btn" class="cap-close" type="button" title="Скрыть подпись (вернуть можно в Панель → Атом / 2D)">✕</button>
+  </div>
+
   <audio id="audioPlayer" crossorigin="anonymous"></audio>
   <div id="toastBanner"></div>
 
@@ -48,17 +291,6 @@
     <button id="btnStopRecFloat" class="btn btn-sm rec" type="button">⏹ Стоп и сохранить</button>
   </div>
 
-  <!-- ПЛАВАЮЩАЯ ПЛАШКА АВТО-РЕЖИССЁРА (10 МИН) -->
-  <div id="directorBanner" class="hidden">
-    <div class="dir-top">
-      <span id="dirPhaseTitle" style="color:#fde68a;font-weight:700;">🎬 Авто-показ</span>
-      <span id="dirTimeBadge" class="mono" style="color:#6ee7b7;">00:00 / 10:00</span>
-      <button id="btnStopDirector" class="btn btn-sm rec" type="button">⏹ Стоп</button>
-    </div>
-    <div class="dir-track"><div id="dirProgressFill"></div></div>
-    <div id="dirSubText" class="hint-sub" style="color:#e2e8f0;">Подготовка сцены...</div>
-  </div>
-
   <!-- ВЕРХНИЙ HUD -->
   <div id="hud-top">
     <div class="badge">
@@ -66,9 +298,7 @@
       <button class="btn btn-sm" id="prev-el-btn">◀</button>
       <button class="btn btn-sm" id="next-el-btn">▶</button>
       <span id="current-el-badge" style="color:#fde68a;">Всерод (ВСЕРОД) • РУС-1</span>
-      <button class="btn btn-sm purple" id="btnRandomize" title="Случайная сфера (не трогает копии вокруг своей оси)">🎲</button>
-      <button class="btn btn-sm" id="btnDirectorToggle" style="border-color:#34d399;color:#a7f3d0;" title="Авто-сценарий на 10 мин: 2D -> сфера -> разрез -> ядро">🎬 Авто-показ</button>
-      <button class="btn btn-sm" id="btnOpenScript" style="border-color:#fbbf24;color:#fde68a;" title="Сгенерировать текст для озвучки в NotebookLM на 10 минут">📝 Текст NotebookLM</button>
+      <button class="btn btn-sm purple" id="btnRandomize" title="Случайная сфера с учётом выбранного лимита 256">🎲</button>
       <button class="btn btn-sm hide-mobile" id="open-guide-btn" style="border-color:#38bdf8;color:#bae6fd;">📚 Библиотека</button>
       <label class="btn btn-sm emerald hide-mobile">
         <span>🎵 Трек</span>
@@ -106,7 +336,7 @@
         <div class="card">
           <div class="section-title">
             <span>1. Паспорт электроатома (база 255 ячеек)</span>
-            <button class="btn btn-sm purple" id="btnRandomizePanel" title="Меняет только сферу и углы">🎲 Сфера</button>
+            <button class="btn btn-sm purple" id="btnRandomizePanel" title="Меняет сферу и углы с учётом лимита 256">🎲 Сфера</button>
           </div>
           <div class="info-box" id="element-desc">Загрузка описания...</div>
 
@@ -131,6 +361,10 @@
                 <input type="checkbox" id="overlay-2d-toggle" />
                 <span>Наложить 2D-схему поверх 3D</span>
               </label>
+              <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin-top:2px;">
+                <input type="checkbox" id="caption-card-toggle" checked />
+                <span>Подпись и 2D-карточка внизу</span>
+              </label>
               <div class="row" style="margin-top:2px;">
                 <span style="font-size:11px;">Прозрачность 2D</span>
                 <input type="range" id="overlay-2d-alpha" min="0.1" max="0.9" step="0.05" value="0.38" />
@@ -140,16 +374,39 @@
         </div>
 
         <div class="card">
-          <div class="section-title">2. Сборка: Своя ось → Равномерно по сфере</div>
+          <div class="section-title">2. Сборка: Своя ось → Сфера (лимит 256)</div>
+
+          <div class="row" style="margin-bottom:4px;">
+            <span>Лимит (ось × сфера)</span>
+            <select id="combo-limit-mode">
+              <option value="budget256" selected>Общий бюджет ≤ 256 (гибкий)</option>
+              <option value="exclusive">Только одно (ось или сфера)</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <span style="font-size:11px;color:#94a3b8;">Занято ориентаций:</span>
+            <span id="combo-budget-badge" class="mono" style="font-size:11.5px;font-weight:700;color:#34d399;">1×1 = 1 / 256</span>
+          </div>
+
           <div class="stage-box">
             <div class="stage-label">
-              <span>ЭТАП 1: Копии вокруг своей оси (не трогается 🎲)</span>
+              <span>ЭТАП 1: Копии вокруг своей оси (до 256)</span>
               <span id="stage1-badge" class="mono">1 шт.</span>
             </div>
             <div class="row">
               <span>Копий вокруг своей оси</span>
-              <input type="range" id="axis-count-range" min="1" max="24" step="1" value="1" />
-              <input type="number" id="axis-count-num" min="1" max="24" step="1" value="1" />
+              <input type="range" id="axis-count-range" min="1" max="256" step="1" value="1" />
+              <input type="number" id="axis-count-num" min="1" max="256" step="1" value="1" />
+            </div>
+            <div class="preset-row">
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="1">1</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="4">4</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="8">8</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="16">16</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="32">32</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="60">60</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="128">128</button>
+              <button type="button" class="btn btn-sm axis-preset-btn" data-acount="256">256</button>
             </div>
             <div class="row">
               <span>Сектор вокруг оси (°)</span>
@@ -160,13 +417,13 @@
 
           <div class="stage-box">
             <div class="stage-label">
-              <span>ЭТАП 2: Равномерно по вершинам сферы</span>
+              <span>ЭТАП 2: Равномерно по вершинам сферы (до 256)</span>
               <span id="stage2-badge" class="mono">1 ось (2 полюса)</span>
             </div>
             <div class="row">
               <span>Копий (осей) по сфере</span>
-              <input type="range" id="sphere-count-range" min="1" max="180" step="1" value="1" />
-              <input type="number" id="sphere-count-num" min="1" max="180" step="1" value="1" />
+              <input type="range" id="sphere-count-range" min="1" max="256" step="1" value="1" />
+              <input type="number" id="sphere-count-num" min="1" max="256" step="1" value="1" />
             </div>
             <div class="preset-row">
               <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="1">1</button>
@@ -175,6 +432,8 @@
               <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="10">10 (Дод.)</button>
               <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="21">21 (Geo1)</button>
               <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="81">81 (Geo2)</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="128">128</button>
+              <button type="button" class="btn btn-sm sphere-preset-btn" data-scount="256">256</button>
             </div>
             <div class="row">
               <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
@@ -190,6 +449,31 @@
             <input type="number" id="stretch-num" min="0.05" max="3.00" step="0.02" value="1.00" />
             <button type="button" class="btn btn-sm" id="btnStretchSquare" title="Стандарт квадратного вида сбоку (7/9 = 0.78)">7/9</button>
             <button type="button" class="btn btn-sm" id="btnStretchReset" title="Вернуть исходную пропорцию (1.00)">1:1</button>
+          </div>
+          <div class="mixer-bar"><div class="mixer-bar-fill" id="mbar-stretch" style="background:#38bdf8;"></div></div>
+          <div class="row spring-music-row">
+            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input type="checkbox" id="chkSpringMusic" checked />
+              <span>Пружина под музыку</span>
+            </label>
+            <select id="spring-music-mode" title="Реакция пружины на сигнал музыки">
+              <option value="compress" selected>Сжатие</option>
+              <option value="swing">В обе стороны</option>
+              <option value="expand">Растяжение</option>
+            </select>
+            <select id="spring-music-cell" title="Ячейка матрицы Пифагора 3×3">
+              <option value="1" selected>Яч.1</option>
+              <option value="2">Яч.2</option>
+              <option value="4">Яч.4</option>
+              <option value="5">Яч.5</option>
+              <option value="7">Яч.7</option>
+              <option value="9">Яч.9</option>
+            </select>
+          </div>
+          <div class="row">
+            <span style="font-size:11px;color:#94a3b8;">Ход пружины</span>
+            <input type="range" id="spring-music-depth" min="0.10" max="0.80" step="0.05" value="0.45" />
+            <span id="spring-music-depth-lbl" class="mono" style="font-size:11px;min-width:34px;text-align:right;color:#bae6fd;">45%</span>
           </div>
 
           <div class="row">
@@ -213,6 +497,7 @@
             <span>Поворот по Y (°)</span>
             <input type="range" id="rot-y-range" min="-180" max="180" step="1" value="0" />
             <input type="number" id="rot-y-num" min="-180" max="180" step="1" value="0" />
+            <button type="button" class="btn btn-sm" id="btnResetYaw" title="Сбросить ручной угол Y и накопленное авто-вращение в 0°">0°</button>
           </div>
           <div class="row">
             <span>Поворот по Z / торец (°)</span>
@@ -279,34 +564,8 @@
         </div>
       </div>
 
-      <!-- ВКЛАДКА 2: ДИНАМИКА И РЕЖИССЁР 10-МИН ВИДЕО -->
+      <!-- ВКЛАДКА 2: ДИНАМИКА -->
       <div id="tab-dyn" class="tab-pane">
-        <div class="card" style="border-color:rgba(52,211,153,0.45);">
-          <div class="section-title" style="color:#6ee7b7;">
-            <span>🎬 Авто-режиссёр показа (10 минут)</span>
-            <span class="mono" style="font-size:10.5px;">2D → Сфера → Разрез → Ядро</span>
-          </div>
-          <div class="hint-sub">
-            Последовательно переключает выбранные элементы: 1) 2D-вид в ортографии → 2) плавная раскрутка по сфере → 3) продольный разрез наполовину → 4) крупный план ядра.
-          </div>
-          <div class="row">
-            <span>Программа элементов</span>
-            <select id="dir-program-select">
-              <option value="core13" selected>Базовый ряд (13 эталонов Desmos — 10 мин)</option>
-              <option value="period02">0–2 периоды (Всерод → Ломоносов — 10 мин)</option>
-              <option value="all">Все 255 ячеек таблицы (10 мин)</option>
-            </select>
-          </div>
-          <div class="row">
-            <span>Макс. осей сферы при раскрутке</span>
-            <input type="number" id="dir-max-sphere" min="3" max="81" value="10" />
-          </div>
-          <div class="row">
-            <button type="button" class="btn emerald" id="btnStartDirectorPanel" style="flex:1;justify-content:center;">▶ Запустить 10-мин показ</button>
-            <button type="button" class="btn gold" id="btnScriptFromPanel">📝 Текст NotebookLM</button>
-          </div>
-        </div>
-
         <div class="card">
           <div class="section-title">
             <span>Бегущие фазовые импульсы</span>
@@ -315,11 +574,13 @@
               <span>Вкл</span>
             </label>
           </div>
+          <div class="hint-sub" style="margin-bottom:4px;">Под музыку бегунки работают как микшер; перетаскивание меняет базовый уровень.</div>
           <div class="row">
             <span>Скорость потока</span>
             <input type="range" id="pulse-speed-range" min="0.1" max="3.5" step="0.1" value="0.9" />
             <input type="number" id="pulse-speed-num" min="0.1" max="3.5" step="0.1" value="0.9" />
           </div>
+          <div class="mixer-bar"><div class="mixer-bar-fill" id="mbar-pulse" style="background:#10b981;"></div></div>
           <div class="row">
             <span>Импульсов на Сфираль</span>
             <input type="range" id="pulse-count-range" min="1" max="6" step="1" value="2" />
@@ -334,6 +595,7 @@
             <input type="range" id="wave-m-range" min="0" max="2.5" step="0.05" value="0" />
             <input type="number" id="wave-m-num" min="0" max="2.5" step="0.05" value="0" />
           </div>
+          <div class="mixer-bar"><div class="mixer-bar-fill" id="mbar-wave" style="background:#38bdf8;"></div></div>
           <div class="row">
             <span>Мода n / Мода m</span>
             <input type="number" id="wave-n-num" min="1" max="15" value="7" style="width:52px;" />
@@ -353,11 +615,13 @@
             <input type="range" id="breathe-range" min="0" max="0.6" step="0.02" value="0" />
             <input type="number" id="breathe-num" min="0" max="0.6" step="0.02" value="0" />
           </div>
+          <div class="mixer-bar"><div class="mixer-bar-fill" id="mbar-breathe" style="background:#10b981;"></div></div>
           <div class="row">
             <span>Авто-вращение по Y</span>
             <input type="range" id="spin-speed-range" min="0" max="2.0" step="0.05" value="0" />
             <input type="number" id="spin-speed-num" min="0" max="2.0" step="0.05" value="0" />
           </div>
+          <div class="mixer-bar"><div class="mixer-bar-fill" id="mbar-spin" style="background:#fbbf24;"></div></div>
           <div class="row">
             <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
               <input type="checkbox" id="autorotate-toggle" />
@@ -548,27 +812,6 @@
             <li><b>Нечётные линии проводимости:</b> при нечётном верхнем индексе $C$ крайние левый и правый узлы последнего уровня делятся пополам ($\text{scale} = 0.5$), формируя диполи Водорода (`1/2`), Суворова (`1/4`), Ломоносова (`3/4`), Фтора (`1/8`), Азота (`3/8`), Бора (`5/8`) и Лития (`7/8`).</li>
           </ul>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- МОДАЛЬНОЕ ОКНО 3: СЦЕНАРИЙ ДЛЯ NOTEBOOKLM НА 10 МИНУТ -->
-  <div id="script-modal" class="modal-overlay hidden">
-    <div class="guide-sheet">
-      <div class="sheet-header">
-        <div>
-          <h2>📝 Сценарий озвучки для NotebookLM (ровно 10 минут)</h2>
-          <div class="sub">Синхронизирован с режимом «🎬 Авто-показ»: 2D-проекция → Раскрутка по сфере → Разрез → Ядро</div>
-        </div>
-        <button class="btn rec" id="close-script-btn">✕ Закрыть</button>
-      </div>
-      <div class="sheet-legend" style="background:#0f172a;border-bottom:1px solid #334155;">
-        <button class="btn emerald" id="btnCopyScript">📋 Копировать весь текст в буфер</button>
-        <button class="btn gold" id="btnDownloadScript">💾 Скачать .txt для NotebookLM</button>
-        <button class="btn purple" id="btnRunScriptVideo">🎬 Запустить этот сценарий на экране</button>
-      </div>
-      <div class="guide-scroll">
-        <textarea id="notebooklm-script-text" readonly style="width:100%;height:56vh;background:#060a14;color:#e2e8f0;border:1px solid #38bdf8;border-radius:8px;padding:12px;font-family:'Segoe UI',sans-serif;font-size:13px;line-height:1.55;resize:none;"></textarea>
       </div>
     </div>
   </div>
